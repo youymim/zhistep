@@ -1,0 +1,392 @@
+import {
+  $,
+  escape,
+  icon,
+  button,
+  close,
+  modal,
+  home,
+  catalog,
+  library,
+  preview,
+  help,
+} from "./ui.js";
+import { lesson, progress, simulate, ask } from "./lesson.js";
+
+const app = $("#app"),
+  notice = $("#notice");
+let originalFile,
+  dashboard,
+  run,
+  source,
+  saving,
+  timer,
+  busy = false,
+  page = 0,
+  retry;
+function alertUser(message, task) {
+  retry = task;
+  notice.innerHTML =
+    escape(message) +
+    (task ? button("again", "重试") : "") +
+    button("dismiss", "关闭");
+  notice.hidden = false;
+  const dialog = $("dialog");
+  (dialog.open ? dialog : document.body).append(notice);
+}
+$("dialog").addEventListener("close", () => {
+  document.body.append(notice);
+});
+async function api(path, cmd, keepalive = false) {
+  const response = await fetch(
+    "/api/" + path,
+    cmd
+      ? {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Classroom": "local",
+          },
+          body: JSON.stringify(cmd),
+          keepalive,
+        }
+      : {},
+  );
+  const data = await response.json();
+  if (!response.ok) {
+    const error = new Error(data.error || "输入无效，请检查长度与格式。");
+    error.permanent = response.status < 500;
+    throw error;
+  }
+  return data;
+}
+function command(action, fields = {}) {
+  return { token: crypto.randomUUID(), action, ...fields };
+}
+function draw() {
+  app.innerHTML = lesson(run);
+  $("#tools").innerHTML =
+    run.finished || run.paused
+      ? button("help", "使用帮助", "", "help")
+      : button("progress", "记录", "", "list") +
+        button("pause", "暂停", "outline", "pause");
+}
+function navigate(hash) {
+  if (location.hash === "#" + hash) return route();
+  location.hash = hash;
+}
+async function route() {
+  const visit = ++page;
+  clearTimeout(timer);
+  close();
+  notice.hidden = true;
+  const [name, id] = location.hash.slice(1).split("/");
+  try {
+    if (run) await flush();
+    const isRun = name === "run" && id,
+      isSource = name === "source" && id;
+    const data = await api(
+      isRun
+        ? "run/" + encodeURIComponent(id)
+        : isSource
+          ? "source/" + encodeURIComponent(id)
+          : "home",
+    );
+    if (visit !== page) return;
+    $("#tools").innerHTML = button("help", "使用帮助", "", "help");
+    run = null;
+    if (isRun) {
+      run = data;
+      draw();
+    } else if (isSource) {
+      source = data;
+      app.innerHTML = preview(data);
+    } else {
+      originalFile = null;
+      dashboard = data;
+      app.innerHTML = name === "library" ? library(data.sources) : home(data);
+    }
+    app.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  } catch (e) {
+    alertUser(
+      e.permanent ? e.message : "暂时无法读取本机课堂，请确认服务正在运行。",
+      route,
+    );
+  }
+}
+function draftCommand() {
+  const field = $("#draft") || $("#objection");
+  const saved = $("#draft") ? run?.draft : run?.objectionDraft;
+  if (field && run && field.value !== saved)
+    return command("draft", {
+      target: run.id,
+      revision: run.revision,
+      text: field.value,
+    });
+}
+async function flush() {
+  clearTimeout(timer);
+  if (saving) await saving;
+  const cmd = draftCommand();
+  if (!cmd) return;
+  const current = run;
+  saving = api("action", cmd, true)
+    .then(() => {
+      current.revision++;
+      if (current.state === "pending") current.objectionDraft = cmd.text;
+      else current.draft = cmd.text;
+      if ($("#save")) $("#save").textContent = "草稿已保存";
+    })
+    .finally(() => {
+      saving = null;
+    });
+  await saving;
+}
+app.addEventListener("input", (e) => {
+  if (e.target.id === "material") originalFile = null;
+  if (!["draft", "objection"].includes(e.target.id)) return;
+  if ($("#save")) $("#save").textContent = "正在保存…";
+  clearTimeout(timer);
+  timer = setTimeout(
+    () =>
+      flush().catch((e) =>
+        alertUser(
+          e.permanent ? e.message : "保存失败，草稿仍在输入框中。",
+          () => flush(),
+        ),
+      ),
+    250,
+  );
+});
+window.addEventListener("pagehide", () => {
+  const cmd = draftCommand();
+  if (cmd && !saving && !busy) api("action", cmd, true).catch(() => {});
+});
+window.addEventListener("hashchange", route);
+app.addEventListener("change", async (e) => {
+  if (e.target.id !== "upload") return;
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    if (!/\.(txt|md|markdown)$/i.test(file.name) || file.size > 800000)
+      throw Error();
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(
+      await file.arrayBuffer(),
+    );
+    if (text.length > 200000 || text.includes("\x00")) throw Error();
+    originalFile = text;
+    $("#material").value = text;
+    $("#filename").value = file.name.slice(0, 100);
+  } catch {
+    alertUser("请选择 20 万字以内的 UTF-8 TXT 或 Markdown 文件。");
+  }
+});
+async function execute(cmd) {
+  const visit = page;
+  try {
+    const result = await api("action", cmd);
+    if (visit !== page) return;
+    close();
+    switch (cmd.action) {
+      case "start":
+        return navigate("run/" + result.id);
+      case "import":
+        return navigate("source/" + result.id);
+      case "range":
+        await route();
+        document
+          .getElementById("P" + cmd.first)
+          ?.scrollIntoView({ block: "center" });
+        return;
+      case "deleteSource":
+        return navigate("library");
+      case "delete":
+        await route();
+        catalog(dashboard);
+        return;
+      case "pause":
+        return navigate("home");
+    }
+    const updated = await api("run/" + result.id);
+    if (visit !== page) return;
+    run = updated;
+    if (location.hash !== "#run/" + run.id) return navigate("run/" + run.id);
+    draw();
+    if (["next", "resume"].includes(cmd.action)) window.scrollTo(0, 0);
+    if (cmd.action === "retry") $("#draft").focus();
+  } catch (e) {
+    alertUser(
+      e.permanent ? e.message : "本地服务未响应。输入仍保留，可重试本次操作。",
+      e.permanent ? null : () => execute(cmd),
+    );
+  }
+}
+async function act(action, value) {
+  const go = (type, fields) => execute(command(type, fields));
+  const open = (id) => {
+    const item = dashboard.runs.find((r) => r.id === id);
+    if (item.paused)
+      return go("resume", { target: id, revision: item.revision });
+    return navigate("run/" + id);
+  };
+  switch (action) {
+    case "again":
+      return retry();
+    case "dismiss":
+      return;
+    case "close":
+      return close();
+    case "home":
+    case "library":
+      return navigate(action);
+    case "help":
+      return help();
+    case "examples":
+      return catalog(dashboard);
+    case "continue": {
+      const current = dashboard.runs.find((r) => !r.finished);
+      return current ? open(current.id) : go("start", { choice: "python" });
+    }
+    case "start":
+      return go("start", { choice: value });
+    case "open":
+      return open(value);
+    case "remove": {
+      const item = dashboard.runs.find((r) => r.id === value);
+      if (confirm("永久删除本轮课堂、作答、草稿和复核记录？"))
+        return go("delete", { target: value, revision: item.revision });
+      return;
+    }
+    case "import":
+      return go("import", {
+        text: originalFile ?? $("#material").value,
+        choice: $("#filename").value,
+      });
+    case "source":
+      return navigate("source/" + value);
+    case "range":
+      return go("range", {
+        target: source.id,
+        first: Number($("#first").value),
+        last: Number($("#last").value),
+      });
+    case "deleteSource":
+      if (confirm("删除这一版本的原文、分段和选定范围？"))
+        return go("deleteSource", { target: value });
+      return;
+    case "exportPreview": {
+      const summary = {
+        课程: run.name,
+        进度: run.number + "/" + run.total,
+        记录: run.evidence.map((e) => ({ 练习: e.title, 状态: e.tags })),
+      };
+      const text = JSON.stringify(summary, null, 2);
+      modal(
+        "脱敏预览",
+        `<p>仅导出内置课名、练习标题和状态。不会包含原答、草稿、异议、资料或标识符。</p><pre class="summary">${escape(text)}</pre>` +
+          button("download", "下载到本机", "primary", "file"),
+      );
+      return;
+    }
+    case "download": {
+      const a = document.createElement("a");
+      const url = URL.createObjectURL(
+        new Blob([$("#panel .summary").textContent], {
+          type: "application/json",
+        }),
+      );
+      a.href = url;
+      a.download = "zhistep-summary.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      close();
+      return;
+    }
+    case "progress":
+      return modal("学习记录", progress(run));
+    case "sources":
+      return modal(
+        "定位原文",
+        `<p>自拟示例 · ${escape(run.version)}</p>` +
+          run.sources
+            .map(
+              (s) =>
+                `<div class="snippet selected"><b>${escape(s.id)}</b><p>${escape(s.text)}</p></div>`,
+            )
+            .join(""),
+      );
+    case "simulateMenu":
+      return simulate(run);
+    case "ask":
+      return ask();
+    case "review":
+      return modal(
+        "本地人工复核",
+        `<p>请先核对原答和材料。确认原判只恢复原有记录，核实撤销会取消本题的判定并保留历史。证据不足时请保持冻结。</p>` +
+          button("retain", "确认原判", "row") +
+          button("void", "核实撤销", "row danger") +
+          button("close", "继续待澄清", "row"),
+      );
+    case "reveal":
+      if (!confirm("查看答案会结束本题，之后只能查看例解或换题。确定查看？"))
+        return;
+      action = "solution";
+      break;
+    case "skip":
+      if (!confirm("将本题移入待复习，不计错？")) return;
+      break;
+    case "hint":
+      if (run.hintLevel >= 2) {
+        close();
+        alertUser("已经看过两级提示，可以换个例子或查看答案。");
+        return;
+      }
+      break;
+  }
+  await flush();
+  const text =
+    action === "submit"
+      ? $("#draft").value
+      : ["object", "clarify"].includes(action)
+        ? $("#objection").value
+        : "";
+  return go(action === "simulate" ? "submit" : action, {
+    target: run.id,
+    revision: run.revision,
+    text,
+    choice: value || "",
+  });
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-do]");
+  if (!b || busy) return;
+  busy = true;
+  notice.hidden = true;
+  const field = $("#draft") || $("#objection");
+  if (field) field.readOnly = true;
+  b.disabled = true;
+  try {
+    await act(b.dataset.do, b.dataset.value);
+  } catch (err) {
+    alertUser(err.permanent ? err.message : "暂时无法保存，请重试。", () =>
+      act(b.dataset.do, b.dataset.value),
+    );
+  } finally {
+    busy = false;
+    b.disabled = false;
+    if (field) field.readOnly = false;
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (
+    e.key === "Enter" &&
+    (e.ctrlKey || e.metaKey) &&
+    e.target.id === "draft" &&
+    !e.isComposing
+  ) {
+    e.preventDefault();
+    $('[data-do="submit"]').click();
+  }
+});
+route();

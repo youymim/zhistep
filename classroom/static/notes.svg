@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 104">
+ <defs>
+  <linearGradient id="folder" x2=".2" y2="1"><stop stop-color="#6ce7da"/><stop offset="1" stop-color="#15b2a9"/></linearGradient>
+  <linearGradient id="sheet" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#d7ffff"/></linearGradient>
+ </defs>
+ <ellipse cx="53" cy="93" rx="38" ry="4" fill="#ceeeea"/>
+ <g transform="rotate(-8 53 50)">
+  <path d="M12 30q0-6 6-6h22l9 9h38q6 0 6 6v45H16z" fill="#078d93"/>
+  <rect x="27" y="15" width="57" height="60" rx="5" fill="#8dece4" transform="rotate(-5 27 15)"/>
+  <g transform="rotate(14 54 45)">
+   <rect x="33" y="10" width="55" height="61" rx="5" fill="url(#sheet)" stroke="#84dcd8"/>
+   <path d="M43 23h19M43 31h34M43 39h25" stroke="#83dcd9" stroke-width="3.4" stroke-linecap="round"/>
+  </g>
+  <path fill="url(#folder)" stroke="#1dbab8" d="M12 43q0-4 6-4h22l7 6h48q6 0 5 6l-5 34q-1 6-7 6H21q-6 0-6-6Z"/>
+  <path d="M56 77V55m-10 10 10-10 10 10" fill="none" stroke="white" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round"/>
+ </g>
+</svg>

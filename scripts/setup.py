@@ -18,3 +18,4 @@ run("-c", "import sys; assert sys.version_info[:2]==(3,12), 'Use a fresh .venv f
 run("-m","pip","install","--disable-pip-version-check","-r","requirements.lock")
 run("-m","pip","check")
 run("-B","check.py")
+run("-B", "-m", "unittest", "discover", "-s", "tests")

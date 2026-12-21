@@ -1,0 +1,228 @@
+"""Loopback-only, single-user service. No model client or external requests."""
+
+import json
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .engine import Invalid, public, require, start, transition
+from .lessons import CATALOG
+from .materials import split_source
+
+STATIC = Path(__file__).parent / "static"
+DB = Path(os.getenv("ZHISTEP_DB", STATIC.parents[1] / "data" / "classroom.sqlite3"))
+app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+def error(message, code):
+    return JSONResponse({"error": message}, status_code=code)
+
+
+@app.middleware("http")
+async def protect(request: Request, call_next):
+    if request.method == "POST":
+        headers = request.headers
+        if (
+            headers.get("origin", str(request.base_url).rstrip("/")) != str(request.base_url).rstrip("/")
+            or headers.get("x-classroom") != "local"
+        ):
+            return error("请从本机课堂进行操作。", 403)
+        length = headers.get("content-length", "")
+        if not length.isdigit() or int(length) > 1_000_000:
+            return error("内容过大，请分段导入。", 413)
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    )
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.exception_handler(Invalid)
+async def invalid(request, exc):
+    return error(str(exc), 400)
+
+
+@app.exception_handler(sqlite3.Error)
+async def db_error(request, exc):
+    return error("暂时无法读写本地数据库。请检查磁盘空间并重试。", 503)
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC / "index.html")
+
+
+def connect():
+    DB.parent.mkdir(exist_ok=True, parents=True)
+    db = sqlite3.connect(DB, timeout=4)
+    db.execute("PRAGMA secure_delete=ON")
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, data TEXT, touched INTEGER);
+        CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, name TEXT, version INTEGER,
+            original TEXT, spans TEXT, first INTEGER, last INTEGER);
+        CREATE TABLE IF NOT EXISTS requests(token TEXT PRIMARY KEY, target TEXT);
+    """)
+    return db
+
+
+def dump(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def history(db):
+    return [json.loads(row[0]) for row in db.execute("SELECT data FROM runs ORDER BY touched DESC")]
+
+
+def get_run(db, target):
+    row = db.execute("SELECT data FROM runs WHERE id=?", (target,)).fetchone()
+    require(row, "课堂已删除，请返回首页。")
+    return json.loads(row[0])
+
+
+def get_source(db, target):
+    row = db.execute("SELECT * FROM sources WHERE id=?", (target,)).fetchone()
+    require(row, "资料已删除。")
+    uid, name, version, original, spans, first, last = row
+    return dict(
+        id=uid,
+        name=name,
+        version=version,
+        first=first,
+        last=last,
+        original=original,
+        spans=json.loads(spans),
+    )
+
+
+@app.get("/api/home")
+def home():
+    with closing(connect()) as db:
+        courses = [
+            dict(key=k, name=n, total=len(keys), duration=t) for k, (n, keys, t) in CATALOG.items()
+        ]
+        runs = []
+        for run in history(db):
+            data = public(run)
+            runs.append(
+                {
+                    k: data[k]
+                    for k in (
+                        "id",
+                        "course",
+                        "name",
+                        "duration",
+                        "total",
+                        "number",
+                        "title",
+                        "state",
+                        "paused",
+                        "finished",
+                        "revision",
+                    )
+                }
+            )
+        sources = [
+            dict(id=uid, name=name, version=v)
+            for uid, name, v in db.execute("SELECT id,name,version FROM sources ORDER BY rowid DESC")
+        ]
+        return dict(courses=courses, runs=runs, sources=sources)
+
+
+@app.get("/api/run/{target}")
+def classroom(target: UUID):
+    with closing(connect()) as db:
+        run = get_run(db, str(target))
+        return public(run, history(db) if run["course"] == "review" else ())
+
+
+@app.get("/api/source/{target}")
+def material(target: UUID):
+    with closing(connect()) as db:
+        return get_source(db, str(target))
+
+
+class Command(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: UUID
+    action: str = Field(max_length=20)
+    target: UUID | None = None
+    revision: int = -1
+    choice: str = Field(default="", max_length=100)
+    text: str = Field(default="", max_length=200_000)
+    first: int = 1
+    last: int = 1
+
+
+def source_change(db, target, cmd):
+    if cmd.action == "import":
+        spans = split_source(cmd.text)
+        name = cmd.choice.strip() or "未命名资料"
+        version = db.execute(
+            "SELECT COALESCE(MAX(version),0)+1 FROM sources WHERE name=?", (name,)
+        ).fetchone()[0]
+        db.execute(
+            "INSERT INTO sources VALUES (?,?,?,?,?,?,?)",
+            (target, name, version, cmd.text, dump(spans), 1, len(spans)),
+        )
+    elif cmd.action == "range":
+        item = get_source(db, target)
+        require(1 <= cmd.first <= cmd.last <= len(item["spans"]), "请选择有效的段号范围。")
+        db.execute("UPDATE sources SET first=?,last=? WHERE id=?", (cmd.first, cmd.last, target))
+    else:
+        db.execute("DELETE FROM sources WHERE id=?", (target,))
+
+
+@app.post("/api/action")
+def act(cmd: Command):
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        saved = db.execute("SELECT target FROM requests WHERE token=?", (str(cmd.token),)).fetchone()
+        if saved:
+            return {"id": saved[0]}
+        creating = cmd.action in ("start", "import")
+        require(creating == (cmd.target is None))
+        target = str(uuid4() if creating else cmd.target)
+        if cmd.action in ("import", "range", "deleteSource"):
+            source_change(db, target, cmd)
+        else:
+            require(len(cmd.text) <= 4000, "回答请控制在 4000 字内。")
+            if cmd.action == "start":
+                run = start(cmd.choice, history(db))
+                run["id"] = target
+            else:
+                run = get_run(db, target)
+                if run["revision"] != cmd.revision:
+                    return error("另一页面已更新课堂。请先复制草稿，再刷新确认进度。", 409)
+                if cmd.action != "delete":
+                    transition(
+                        run,
+                        cmd.action,
+                        cmd.text,
+                        cmd.choice,
+                        history(db) if cmd.action == "next" else (),
+                    )
+                    run["revision"] += 1
+            if cmd.action == "delete":
+                db.execute("DELETE FROM runs WHERE id=?", (target,))
+            else:
+                db.execute(
+                    "INSERT OR REPLACE INTO runs VALUES(?,?,(SELECT COALESCE(MAX(touched),0)+1 FROM runs))",
+                    (target, dump(run)),
+                )
+        if cmd.action in ("delete", "deleteSource"):
+            db.execute("DELETE FROM requests WHERE target=?", (target,))
+        else:
+            db.execute("INSERT INTO requests VALUES(?,?)", (str(cmd.token), target))
+        return {"id": target}
