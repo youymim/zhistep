@@ -1,3 +1,4 @@
+import { desktop, desktopRequest, onDesktopClose } from "./desktop.js";
 import {
   $,
   escape,
@@ -38,6 +39,7 @@ $("dialog").addEventListener("close", () => {
   document.body.append(notice);
 });
 async function api(path, cmd, keepalive = false) {
+  if (desktop) return desktopRequest(path, cmd);
   const response = await fetch(
     "/api/" + path,
     cmd
@@ -158,6 +160,10 @@ app.addEventListener("input", (e) => {
       ),
     250,
   );
+});
+onDesktopClose(async () => {
+  while (busy) await new Promise((resolve) => setTimeout(resolve, 40));
+  await flush();
 });
 window.addEventListener("pagehide", () => {
   const cmd = draftCommand();

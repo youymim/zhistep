@@ -2,7 +2,11 @@
 
 **学一点，练一步。** 一堂可以随时停下、追问、订正的本地文字课。先读 Python 列表，再去修一个购物车函数。第一阶段完全使用内置的模拟教学，无需账号、密钥或外部模型。
 
-## Windows 双击启动
+## Windows 桌面版
+
+安装版运行 ZhiStep-0.1.0-Windows-x64-Setup.exe，之后双击桌面上的「知阶」。免安装版解压后运行 ZhiStep.exe。两者都自带 Python，使用独立窗口，关闭后结束课堂进程。安装包单独交付，仓库 ZIP 是开发源码。详见 [桌面版安装、数据迁移和构建](docs/Windows桌面版.md)。
+
+## Windows 网页版双击启动
 
 1. 登录 GitHub，[下载 work 分支 ZIP](https://github.com/youymim/zhistep/archive/refs/heads/work.zip)，右键选择「全部解压」。建议解压到当前用户有写入权限的文件夹。
 2. 打开含 `run.py` 的文件夹，双击 **启动知阶.bat**。已安装 Python 3.12 或 Python 安装管理器时，无需手敲命令或安装 Git。若系统提示确认安装，请按提示操作。
