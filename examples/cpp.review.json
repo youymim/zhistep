@@ -1,0 +1,30 @@
+{
+  "sources":[
+    {"id":"C1","text":"在本题中，对普通整数赋值时用当前值计算右侧，再将结果写回变量。"},
+    {"id":"C2","text":"cout << tickets << endl; 输出执行到这一行时 tickets 已保存的数并换行，不改写它。"}
+  ],
+  "item":{
+    "public":{
+      "explanation":"自拟复核案例，假定 iostream、命名空间和 main 已准备好。",
+      "source_ids":["C1","C2"],
+      "exercise":"int tickets; tickets = 12; tickets = tickets + 5; tickets = tickets - 9; cout << tickets << endl;\n屏幕会输出多少？请给出结果，并用一句话说明 cout 这次读到的值是怎么来的。"
+    },
+    "private":{
+      "solution":"输出 8。赋值语句完成加减并存好结果，最后一行读取它。",
+      "criteria":[
+        {"id":"R1","requirement":"输出结果正确","accept":"8 或等义表述"},
+        {"id":"R2","requirement":"说明被输出的值来自之前的赋值或运算","accept":"明确指出之前已更新好该值，或用算式说明 12 + 5 - 9 的来源。无需逐行列中间值。"}
+      ],
+      "hints":["找到最后一次给变量赋值的位置。","试着把程序停在输出行之前。"],
+      "trap":"混淆负责改变变量的语句与显示该变量的语句。"
+    }
+  },
+  "answer":"8，cout是直接计算tickets值然后输出",
+  "objection":"你批改结果有问题",
+  "prior_grade":{
+    "verdict":"partial",
+    "checks":[{"id":"R1","status":"met","quote":"8"},{"id":"R2","status":"contradicted","quote":"cout是直接计算tickets值然后输出"}],
+    "feedback":"结果对了。请区分最后两行的作用。",
+    "focus":"计算并写回变量的时机"
+  }
+}

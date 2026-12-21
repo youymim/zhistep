@@ -1,0 +1,10 @@
+[
+  {"name":"只提出异议，理由仍不成立","old":"partial","new":"partial","advice":"uphold","expect":"retain_original"},
+  {"name":"重评意外全对，不能自动升级","old":"partial","new":"correct","advice":"uphold","expect":"pending"},
+  {"name":"有歧义，保留待澄清","old":"partial","new":"unclear","advice":"pending","expect":"pending"},
+  {"name":"发现隐藏评分条件，撤销前需核实","old":"partial","new":"correct","advice":"void","expect":"verify_void"},
+  {"name":"重评一致但复核有疑问","old":"partial","new":"partial","advice":"pending","expect":"pending"},
+  {"name":"原判全对也允许纠错","old":"correct","new":"partial","advice":"void","expect":"verify_void"},
+  {"name":"依据仍不足不能确认","old":"unclear","new":"unclear","advice":"uphold","expect":"pending"},
+  {"name":"总评相同而理由的分项不同","old":"partial","new":"missing","advice":"uphold","expect":"pending"}
+]

@@ -1,0 +1,85 @@
+"""Local prompt builder and output checks. Does not perform network requests."""
+import json
+from pathlib import Path
+from jsonschema import Draft202012Validator
+
+ROOT = Path(__file__).resolve().parent
+ACTIONS = ('plan','lesson','grade','clarify','review')
+
+def read(path):
+    return json.loads((ROOT / path).read_text(encoding='utf-8'))
+
+def require(cond, message):
+    if not cond:
+        raise ValueError(message)
+
+def schema(action):
+    require(action in (*ACTIONS,'blocked'), 'unknown action')
+    return read(f'schemas/{action}.json')
+
+def messages(action, data):
+    require(action in ACTIONS, 'unknown action')
+    parts = [(ROOT / f'prompts/{p}.txt').read_text(encoding='utf-8') for p in ('base', action)]
+    dump = lambda x: json.dumps(x, ensure_ascii=False, separators=(',',':'))
+    parts += ['成功结构 JSON Schema',dump(schema(action)),'阻塞结构 JSON Schema',dump(schema('blocked')),
+              '以下只展示 JSON 形状。所有占位文本都应替换，枚举值按当前内容选择。',dump(read(f'prompts/{action}.shape.json'))]
+    return [dict(role='system',content='\n'.join(parts)), dict(role='user',content=dump(data))]
+
+def unique(entries):
+    d = dict(entries)
+    require(len(entries)==len(d),'duplicate key')
+    return d
+
+def validate(action, data, content, finish_reason='stop'):
+    require(action in ACTIONS,'unknown action')
+    require(finish_reason=='stop' and isinstance(content,str) and content.strip(), 'incomplete response')
+    out = json.loads(content, object_pairs_hook=unique)
+    require(isinstance(out,dict),'expected object')
+    blocked = 'blocked' in out
+    Draft202012Validator(schema('blocked' if blocked else action)).validate(out)
+    if blocked:
+        require(out['need'].strip(),'empty request')
+        return out
+    def sources(node):
+        ids = node['source_ids']
+        require(len(ids)==len(set(ids)) and set(ids) <= {s['id'] for s in data['sources']}, 'bad source')
+    def filled(*strings):
+        require(all(t.strip() for t in strings), 'blank field')
+    if action=='lesson':
+        public,private=out['public'],out['private']
+        sources(public)
+        filled(public['exercise'],public['explanation'],private['solution'],private['trap'],*private['hints'])
+        ids=[row['id'] for row in private['criteria']]
+        require(len(ids)==len(set(ids)),'duplicate criterion')
+        for row in private['criteria']:
+            filled(*row.values())
+        require(private['hints'][0].strip()!=private['hints'][1].strip(),'duplicate hints')
+        require(private['solution'].strip() not in public['exercise']+public['explanation'],'solution copied')
+    elif action=='plan':
+        for node in out['units']:
+            sources(node)
+            filled(node['goal'],node['task'])
+    elif action in ('review','clarify'):
+        sources(out)
+        if action=='review':
+            filled(out['reason'])
+            require(bool(out['repair'].strip()) == (out['decision']!='uphold'), 'bad repair')
+        else:
+            filled(out['reply'])
+    elif action=='grade':
+        filled(out['feedback'])
+        checks=out['checks']
+        if out['verdict']=='invalid':
+            require(not checks,'invalid question cannot be scored')
+            return out
+        ids=[row['id'] for row in data['item']['private']['criteria']]
+        require(sorted(ids)==sorted(row['id'] for row in checks),'criterion mismatch')
+        for row in checks:
+            q=row['quote']
+            require((q=='' and row['status']=='missing') or (q.strip() and q in data['answer']), 'unverified quote')
+        states={row['status'] for row in checks}
+        expected=('unclear' if 'uncertain' in states else 'correct' if states=={'met'}
+                  else 'partial' if 'met' in states else 'incorrect')
+        require(expected==out['verdict'], 'inconsistent verdict')
+        require(bool(out['focus'].strip()) == (expected!='correct'), 'bad focus')
+    return out

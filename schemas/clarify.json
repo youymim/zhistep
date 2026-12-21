@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "reply",
+    "source_ids",
+    "help"
+  ],
+  "properties": {
+    "reply": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "maxItems": 6
+    },
+    "help": {
+      "type": "string",
+      "enum": [
+        "neutral",
+        "assisted"
+      ]
+    }
+  }
+}

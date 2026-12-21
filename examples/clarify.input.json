@@ -1,0 +1,23 @@
+{
+  "sources": [
+    {
+      "id": "P1",
+      "text": "在 Python 3 中，b = a 让 b 指向 a 当前指向的对象。给一个名字重新赋值只改变这个名字的绑定。"
+    },
+    {
+      "id": "P2",
+      "text": "对列表使用 append(x) 会原地把 x 放到末尾，print(a) 显示 a 当前指向的列表内容。"
+    }
+  ],
+  "level": "能读懂简单列表和 print",
+  "objective": "求职准备，读代码解释输出",
+  "public": {
+    "explanation": "在 Python 里，两个名字可以指向同一个列表。自拟例子中，执行 x = [5] 和 y = x 后，只有一份列表。append 会把元素加进它作用的列表。读代码时，可以先画出名字到列表的箭头。",
+    "source_ids": [
+      "P1",
+      "P2"
+    ],
+    "exercise": "自拟题 · Python 3。下面的代码打印什么？请用一句话解释原因。\n\n```python\na = [1]\nb = a\nb.append(2)\nprint(a)\n```"
+  },
+  "question": "原地是什么？"
+}

@@ -1,0 +1,30 @@
+{
+  "public": {
+    "explanation": "<填写>",
+    "source_ids": [
+      "<填写>",
+      "<填写>"
+    ],
+    "exercise": "<填写>"
+  },
+  "private": {
+    "solution": "<填写>",
+    "criteria": [
+      {
+        "id": "R1",
+        "requirement": "<填写>",
+        "accept": "<填写>"
+      },
+      {
+        "id": "R2",
+        "requirement": "<填写>",
+        "accept": "<填写>"
+      }
+    ],
+    "hints": [
+      "<填写>",
+      "<填写>"
+    ],
+    "trap": "<填写>"
+  }
+}

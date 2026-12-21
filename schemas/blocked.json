@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "blocked",
+    "need"
+  ],
+  "properties": {
+    "blocked": {
+      "type": "string",
+      "enum": [
+        "missing_source",
+        "conflict",
+        "unreadable"
+      ]
+    },
+    "need": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "verdict": "partial",
+  "checks": [
+    {
+      "id": "R1",
+      "status": "met",
+      "quote": "<填写>"
+    },
+    {
+      "id": "R2",
+      "status": "contradicted",
+      "quote": "<填写>"
+    }
+  ],
+  "feedback": "<填写>",
+  "focus": "<填写>"
+}
