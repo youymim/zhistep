@@ -2,3 +2,5 @@
 *.png binary
 *.jpg binary
 *.woff2 binary
+
+*.bat -text diff whitespace=cr-at-eol

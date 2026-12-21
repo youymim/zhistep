@@ -55,3 +55,4 @@ storage/
 *.epub
 *.zip
 results.json
+.venv-zhistep-312/
