@@ -207,7 +207,50 @@ def main():
                 expect(page.locator("#first")).to_have_value("2")
                 press(page, "删除")
                 expect(page.locator("#material")).to_be_visible()
-                expect(page.locator(".saved")).to_have_count(0)
+                expect(page.locator('[data-do="source"]')).to_have_count(0)
+            page.on("response", lambda r: network.append(r))
+            # Material lesson from an actual selection, with no paid transport.
+            network = []
+            page.locator("#material").fill("# 草稿🌱\n\nstock = 21\nstock -= 5\nprint(stock)")
+            press(page, "保存并预览")
+            page.locator("#first").fill("2")
+            press(page, "用选段上课")
+            press(page, "离线备课")
+            start = time.monotonic()
+            press(page, "生成小节计划")
+            expect(page.locator(".unit")).to_have_count(1)
+            fit(page)
+            press(page, "从这里开始")
+            expect(page.locator("#draft")).to_be_visible()
+            print(f"PASS offline plan + lesson in {time.monotonic() - start:.2f}s including UI")
+            fit(page)
+            page.wait_for_load_state("networkidle")
+            bodies = page.content() + "".join(r.text() for r in network)
+            for secret in ("最终值为 16", "先把第一处复合", '"private"', '"criteria"', '"solution"'):
+                assert secret not in bodies, secret
+            assert page.evaluate("localStorage.length+sessionStorage.length") == 0
+            assert page.evaluate("indexedDB.databases()") == []
+            assert page.evaluate("caches.keys()") == []
+            page.locator("#draft").fill("输出为16")
+            press(page, "暂停")
+            press(page, "继续学习")
+            expect(page.locator("#draft")).to_have_value("输出为16")
+            press(page, "提交回答")
+            expect(page.get_by_text("回答正确", exact=True)).to_be_visible()
+            press(page, "有异议")
+            press(page, "请求复核建议")
+            expect(page.get_by_text("复核建议", exact=True)).to_be_visible()
+            page.reload()
+            expect(page.locator("#objection")).to_be_visible()
+            fit(page)
+            assert all(r.url.startswith(base + "/") for r in network)
+            press(page, "记录")
+            press(page, "本题复核包")
+            page.get_by_role("checkbox", name="原答", exact=True).check()
+            page.get_by_label("编辑原答", exact=True).fill("已遮盖")
+            press(page, "预览选中内容")
+            assert json.loads(page.locator("pre.summary").inner_text()) == {"原答": "已遮盖"}
+            print("PASS offline materials, private data isolation, resume, grade, frozen review and redaction")
             browser.close()
             assert not errors, errors
             print("PASS paste, UTF-8 TXT/MD, safe code preview, range, deletion, viewport sweep")

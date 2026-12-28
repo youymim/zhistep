@@ -1,4 +1,6 @@
 """ZhiStep desktop worker. Read one local RPC per line and exit on window EOF."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 import json
 import sqlite3
 import sys
@@ -49,5 +51,13 @@ def response(line):
 
 
 if __name__ == "__main__":
-    for raw in sys.stdin.buffer:
-        print(json.dumps(response(raw), ensure_ascii=True, allow_nan=False), flush=True)
+    output = Lock()
+
+    def handle(raw):
+        reply = json.dumps(response(raw), ensure_ascii=True, allow_nan=False)
+        with output:
+            print(reply, flush=True)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for raw in sys.stdin.buffer:
+            pool.submit(handle, raw)

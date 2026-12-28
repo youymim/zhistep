@@ -390,6 +390,10 @@ h3 {
   padding: 32px 36px;
   border-radius: 22px;
 }
+.unit, .saved, .quoted, .hero-copy, .step, .row, .card { overflow-wrap: anywhere; min-width: 0; }
+.unit input { width: 100%; }
+.meter { font-size: 14px; }
+.pack input { display: inline-block; width: auto; }
 .stack {
   display: grid;
   gap: 20px;

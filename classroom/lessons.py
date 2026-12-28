@@ -250,6 +250,10 @@ for key, variants in VARIANTS.items():
         CASES[key].append(sample("", result, reason, "++", feedback))
 
 
+CASES["cpp"].append(sample("", "8", "因为 cout 算出来的", "+!",
+                           "结果 8 正确。运算发生在赋值时，cout 只显示已有的值。请指出哪一行写入了最终值。"))
+
+
 def match(question, answer, choice):
     for case in question["cases"]:
         if choice:

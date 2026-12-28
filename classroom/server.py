@@ -1,9 +1,11 @@
-"""Loopback-only, single-user service. No model client or external requests."""
+"""Loopback-only, single-user service. External generation requires per-request consent."""
 
 import json
+import mimetypes
 import os
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -13,10 +15,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import generation, providers, study
 from .engine import Invalid, public, require, start, transition
 from .lessons import CATALOG
 from .materials import split_source
 
+# Windows file associations may label .js as text/plain, which blocks ES modules.
+mimetypes.add_type("text/javascript", ".js")
 STATIC = Path(__file__).parent / "static"
 DB = Path(os.getenv("ZHISTEP_DB", STATIC.parents[1] / "data" / "classroom.sqlite3"))
 app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
@@ -73,7 +78,7 @@ def connect():
         CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, name TEXT, version INTEGER,
             original TEXT, spans TEXT, first INTEGER, last INTEGER);
         CREATE TABLE IF NOT EXISTS requests(token TEXT PRIMARY KEY, target TEXT);
-    """)
+    """ + generation.SCHEMA)
     return db
 
 
@@ -137,14 +142,17 @@ def home():
             dict(id=uid, name=name, version=v)
             for uid, name, v in db.execute("SELECT id,name,version FROM sources ORDER BY rowid DESC")
         ]
-        return dict(courses=courses, runs=runs, sources=sources)
+        return dict(courses=courses, runs=runs, sources=sources, configured=providers.configured())
 
 
 @app.get("/api/run/{target}")
 def classroom(target: UUID):
     with closing(connect()) as db:
         run = get_run(db, str(target))
-        return public(run, history(db) if run["course"] == "review" else ())
+        data = public(run, history(db) if run["course"] == "review" else ())
+        if run["course"] == "material":
+            data["usage"] = generation.usage(db, run)
+        return data
 
 
 @app.get("/api/source/{target}")
@@ -163,6 +171,11 @@ class Command(BaseModel):
     text: str = Field(default="", max_length=200_000)
     first: int = 1
     last: int = 1
+    consent: bool = Field(default=False, strict=True)
+    budget: int = Field(default=0, ge=0, le=100)
+    limit: int = Field(default=10, ge=1, le=20)
+    order: list[int] = Field(default_factory=list, max_length=3)
+    goals: list[str] = Field(default_factory=list, max_length=3)
 
 
 def source_change(db, target, cmd):
@@ -181,11 +194,41 @@ def source_change(db, target, cmd):
         require(1 <= cmd.first <= cmd.last <= len(item["spans"]), "请选择有效的段号范围。")
         db.execute("UPDATE sources SET first=?,last=? WHERE id=?", (cmd.first, cmd.last, target))
     else:
+        for run in history(db):
+            if run.get("sourceId") == target:
+                delete_run(db, run["id"])
         db.execute("DELETE FROM sources WHERE id=?", (target,))
+
+
+def delete_run(db, target):
+    for table in ("calls", "requests"):
+        db.execute(f"DELETE FROM {table} WHERE target=?", (target,))
+    db.execute("DELETE FROM runs WHERE id=?", (target,))
+
+
+def backup(cmd):
+    require(cmd.target is None)
+    folder = DB.parent / "backups"
+    folder.mkdir(exist_ok=True, parents=True)
+    name = f"zhistep-{datetime.now():%Y%m%d-%H%M%S}-{cmd.token}.sqlite3"
+    output = folder / name
+    if not output.exists():
+        temp = folder / (name + ".tmp")
+        with closing(connect()) as source, closing(sqlite3.connect(temp)) as snapshot:
+            source.backup(snapshot)
+            require(snapshot.execute("PRAGMA integrity_check").fetchone() == ("ok",), "备份完整性检查失败。")
+        temp.replace(output)
+    return {"backup": name}
 
 
 @app.post("/api/action")
 def act(cmd: Command):
+    if cmd.action == "backup":
+        return backup(cmd)
+    if cmd.action == "probe":
+        require(cmd.consent and cmd.target is None, "请先确认连接测试。")
+        providers.DeepSeekProvider().probe()
+        return {"connected": True}
     with closing(connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         saved = db.execute("SELECT target FROM requests WHERE token=?", (str(cmd.token),)).fetchone()
@@ -198,14 +241,27 @@ def act(cmd: Command):
             source_change(db, target, cmd)
         else:
             require(len(cmd.text) <= 4000, "回答请控制在 4000 字内。")
-            if cmd.action == "start":
+            if cmd.action == "study":
+                run = study.prepare(get_source(db, target), cmd)
+                target = run["id"] = str(uuid4())
+            elif cmd.action == "start":
                 run = start(cmd.choice, history(db))
                 run["id"] = target
             else:
                 run = get_run(db, target)
                 if run["revision"] != cmd.revision:
                     return error("另一页面已更新课堂。请先复制草稿，再刷新确认进度。", 409)
-                if cmd.action != "delete":
+                if cmd.action == "cancel":
+                    require(run["course"] == "material")
+                    run["revision"] += 1
+                elif run["course"] == "material" and cmd.action not in ("delete", "pause", "resume"):
+                    previous = history(db) if cmd.action in ("teach", "next") else ()
+                    db.commit()
+                    study.change(run, cmd, previous, generation.Generation(db, run, cmd))
+                    db.execute("BEGIN IMMEDIATE")
+                    generation.check_revision(db, run)
+                    run["revision"] += 1
+                elif cmd.action != "delete":
                     transition(
                         run,
                         cmd.action,
@@ -215,7 +271,7 @@ def act(cmd: Command):
                     )
                     run["revision"] += 1
             if cmd.action == "delete":
-                db.execute("DELETE FROM runs WHERE id=?", (target,))
+                delete_run(db, target)
             else:
                 db.execute(
                     "INSERT OR REPLACE INTO runs VALUES(?,?,(SELECT COALESCE(MAX(touched),0)+1 FROM runs))",

@@ -9,7 +9,7 @@ export function desktopRequest(path, cmd) {
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error("本地课堂响应超时"));
-    }, 30000);
+    }, 120000);
     pending.set(id, ({ data, status }) => {
       clearTimeout(timer);
       if (status === 200) resolve(data);

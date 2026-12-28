@@ -29,12 +29,13 @@ def static(route):
     assert url.netloc == "zhistep.example"
     resource = (UI / url.path.lstrip("/")).resolve()
     assert resource.is_relative_to(UI)
-    route.fulfill(path=resource)
+    route.fulfill(path=resource, content_type="text/javascript" if resource.suffix == ".js" else None)
 
 
 def test(browser, db, first):
     worker = subprocess.Popen(
-        [sys.executable, "-B", "-u", "-m", "classroom.desktop"],
+        [str(APP / "runtime/python.exe") if os.name == "nt" else sys.executable,
+         "-B", "-u", "-X", "utf8", "-m", "classroom.desktop"],
         cwd=APP / "runtime/app", env=os.environ | {"ZHISTEP_DB": str(db)},
         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     )
@@ -45,7 +46,11 @@ def test(browser, db, first):
     def invoke(request):
         worker.stdin.write(json.dumps(request, ensure_ascii=False).encode() + b"\n")
         worker.stdin.flush()
-        return json.loads(worker.stdout.readline())
+        result = json.loads(worker.stdout.readline())
+        if request["path"].startswith("run/") and result["data"].get("state") == "open":
+            payload = json.dumps(result, ensure_ascii=False)
+            assert all(k not in payload for k in ('"private"', '"criteria"', "最终值为 41", "第一处复合"))
+        return result
 
     try:
         page.route("**/*", static)
@@ -62,6 +67,26 @@ def test(browser, db, first):
             draft.fill("[1,2]")
             page.get_by_role("button", name="提交回答").click()
             expect(page.get_by_text("部分正确", exact=True)).to_be_visible()
+
+            def press(label):
+                page.get_by_role("button", name=label, exact=True).click()
+
+            press("暂停")
+            page.locator('[data-do="library"]').click()
+            page.locator("#material").fill("queue = 45\nqueue -= 4\nprint(queue)")
+            press("保存并预览")
+            press("用选段上课")
+            press("离线备课")
+            press("生成小节计划")
+            press("从这里开始")
+            expect(draft).to_be_visible()
+            assert "最终值为 41" not in page.content()
+            draft.fill("打印41")
+            press("提交回答")
+            expect(page.get_by_text("回答正确", exact=True)).to_be_visible()
+            press("有异议")
+            press("请求复核建议")
+            expect(page.get_by_text("复核建议", exact=True)).to_be_visible()
         page.evaluate("chrome.webview.dispatchEvent(new MessageEvent('message',{data:'prepare-close'}))")
         page.wait_for_function("window.closeReport === 'saved'", timeout=4500)
         assert not errors, errors
@@ -78,6 +103,6 @@ if __name__ == "__main__":
         try:
             for first in (True, False):
                 test(browser, Path(tmp) / "学习记录.sqlite3", first)
-            print("PASS packaged UI and worker: first launch, draft flush, restart, grading, EOF shutdown")
+            print("PASS packaged UI and worker: first launch, draft flush, restart, grading, material lesson, review, EOF shutdown")
         finally:
             browser.close()

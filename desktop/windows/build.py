@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BUILD = ROOT / "build" / "windows"
 OUT = ROOT / "dist"
-NAME = "ZhiStep-0.1.0-Windows-x64"
+NAME = "ZhiStep-0.2.0-Windows-x64"
 APP = BUILD / "ZhiStep"
 PY = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 NUGET = "https://api.nuget.org/v3-flatcontainer"
@@ -72,9 +72,10 @@ def payload(cache, wheels, web):
     (runtime / "python312._pth").write_text("python312.zip\n.\npackages\napp\n", encoding="ascii")
     windows_wheels(wheels, runtime)
     backend = runtime / "app"
-    for folder in ["schemas", "examples", "classroom"]:
+    for folder in ["schemas", "examples", "classroom", "prompts"]:
         shutil.copytree(ROOT / folder, backend / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     shutil.copy2(ROOT / "contracts.py", backend)
+    shutil.copy2(ROOT / "appeals.py", backend)
     # The virtual web origin exposes only static UI files, never app data or Python code.
     shutil.copytree(ROOT / "classroom/static", APP / "ui/static")
     page = (APP / "ui/static/index.html").read_text(encoding="utf-8")

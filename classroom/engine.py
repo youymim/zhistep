@@ -9,6 +9,9 @@ from contracts import validate
 from .lessons import CATALOG, match, snapshot
 
 
+STUCK = {"不会", "没听懂", "我不会", "不知道", "不懂", "我不知道"}
+
+
 class Invalid(Exception):
     pass
 
@@ -106,11 +109,16 @@ def evidence(run, previous=()):
 
 
 def public(run, previous=()):
+    if not run["steps"]:
+        return {k: run[k] for k in ("id", "course", "name", "revision", "paused", "finished",
+                                    "duration", "units", "provider", "sources")} | dict(
+            number=0, total=len(run["units"]), state="planning", title="准备小节", evidence=[])
     step = run["steps"][-1]
     lesson = step["lesson"]
     return {
         k: run[k] for k in ("id", "course", "name", "revision", "paused", "finished", "duration")
     } | dict(
+        provider=run.get("provider"),
         number=len(run["steps"]),
         total=len(run["keys"]),
         state=step["state"],
@@ -135,6 +143,10 @@ def submit(step, answer, choice):
     require(result, "模拟教学只能识别预设回答，无法判断这段文字。草稿已保留，可以试试「模拟作答」。")
     original, grade = result
     checked = validate("grade", lesson | {"answer": original}, json.dumps(grade))
+    record_grade(step, original, checked, choice)
+
+
+def record_grade(step, original, checked, choice="", simulated=False):
     n = len(attempts(step)) + 1
     if choice:
         archive_draft(step)
@@ -145,13 +157,17 @@ def submit(step, answer, choice):
             sequence=n,
             text=original,
             assisted=helped(step),
-            simulated=bool(choice),
+            simulated=bool(choice) or simulated,
             day=date.today().isoformat(),
             **checked,
         )
     )
     step["draft"] = ""
-    if checked["verdict"] == "correct":
+    if checked["verdict"] == "invalid":
+        step["events"].append(dict(kind="异议", text="题目可能无效，请人工复核。",
+                                   original="feedback", sequence=n))
+        step["state"] = "pending"
+    elif checked["verdict"] == "correct":
         step["state"] = "passed"
     elif n >= 2:
         explain(step)
@@ -179,11 +195,13 @@ def transition(run, action, text="", choice="", previous=()):
         run["paused"] = False
         return
     require(not run["paused"] and not run["finished"])
-    step = run["steps"][-1]
-    state, lesson, events = step["state"], step["lesson"], step["events"]
     if action == "pause":
         run["paused"] = True
-    elif action == "next":
+        return
+    require(run["steps"])
+    step = run["steps"][-1]
+    state, lesson, events = step["state"], step["lesson"], step["events"]
+    if action == "next":
         require(state in ("passed", "skipped", "shown", "void"))
         if len(run["steps"]) < len(run["keys"]):
             present(run, previous)
@@ -227,7 +245,7 @@ def transition(run, action, text="", choice="", previous=()):
     elif action == "retry":
         require(state == "feedback")
         prior = attempts(step)[-1]
-        if prior["checks"][1]["status"] == "missing" and prior["checks"][0]["status"] == "met":
+        if len(prior["checks"]) == 2 and prior["checks"][1]["status"] == "missing" and prior["checks"][0]["status"] == "met":
             step["draft"] = prior["text"].strip() + "，"
         step["state"] = "open"
     else:
@@ -237,7 +255,7 @@ def transition(run, action, text="", choice="", previous=()):
         elif action == "submit":
             require(state == "open")
             require(choice or text.strip(), "请先写下你的回答。")
-            if not choice and text.strip() in ("不会", "没听懂", "我不会"):
+            if not choice and text.strip() in STUCK:
                 help_event(events, lesson)
             else:
                 submit(step, text, choice)
@@ -247,7 +265,7 @@ def transition(run, action, text="", choice="", previous=()):
             events.append(
                 dict(
                     kind="答疑",
-                    text="按题干写出结果和理由即可，不要求列每一步。排错题可直接写替换代码。",
+                    text="只回答题干明确要求的内容即可。没要求推导过程时，无需列出每一步。",
                 )
             )
         elif action == "example":

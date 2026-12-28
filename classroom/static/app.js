@@ -14,6 +14,9 @@ import {
 } from "./ui.js";
 import { lesson, progress, simulate, ask } from "./lesson.js";
 
+import { settings, setup, question, confirmSend, usage, reviewPack } from "./study.js";
+
+let waiting;
 const app = $("#app"),
   notice = $("#notice");
 let originalFile,
@@ -66,6 +69,7 @@ function command(action, fields = {}) {
   return { token: crypto.randomUUID(), action, ...fields };
 }
 function draw() {
+  $(".mode").textContent = run.provider === "deepseek" ? "DeepSeek" : "模拟教学";
   app.innerHTML = lesson(run);
   $("#tools").innerHTML =
     run.finished || run.paused
@@ -79,6 +83,12 @@ function navigate(hash) {
 }
 async function route() {
   const visit = ++page;
+  if (waiting) {
+    const job = waiting;
+    waiting = null;
+    busy = false;
+    await api("action", command("cancel", { target: job.target, revision: job.revision })).catch(() => {});
+  }
   clearTimeout(timer);
   close();
   notice.hidden = true;
@@ -96,16 +106,20 @@ async function route() {
     );
     if (visit !== page) return;
     $("#tools").innerHTML = button("help", "使用帮助", "", "help");
+    $(".mode").textContent = "模拟教学";
     run = null;
     if (isRun) {
       run = data;
       draw();
     } else if (isSource) {
       source = data;
+      if (!dashboard) dashboard = await api("home");
+      if (visit !== page) return;
       app.innerHTML = preview(data);
     } else {
       originalFile = null;
       dashboard = data;
+      $("#tools").innerHTML = button("settings", "模型设置", "", "layers") + button("help", "使用帮助", "", "help");
       app.innerHTML = name === "library" ? library(data.sources) : home(data);
     }
     app.focus({ preventScroll: true });
@@ -162,7 +176,8 @@ app.addEventListener("input", (e) => {
   );
 });
 onDesktopClose(async () => {
-  while (busy) await new Promise((resolve) => setTimeout(resolve, 40));
+  while (busy && !waiting) await new Promise((resolve) => setTimeout(resolve, 40));
+  if (waiting) await interrupt("cancel");
   await flush();
 });
 window.addEventListener("pagehide", () => {
@@ -188,13 +203,42 @@ app.addEventListener("change", async (e) => {
     alertUser("请选择 20 万字以内的 UTF-8 TXT 或 Markdown 文件。");
   }
 });
+async function interrupt(action) {
+  const job = waiting;
+  if (!job) return;
+  waiting = null;
+  ++page;
+  busy = false;
+  try {
+    await api("action", command(action, { target: job.target, revision: job.revision }));
+    if (action === "pause") navigate("home");
+    else await route();
+  } catch {
+    await route();
+    alertUser("课堂状态已变化，请核对记录。已发送的请求可能产生费用。");
+  }
+}
 async function execute(cmd) {
   const visit = page;
   try {
+    if (cmd.target === run?.id && !confirmSend(run, cmd)) return;
+    if (cmd.consent && cmd.action !== "probe") {
+      waiting = cmd;
+      close();
+      alertUser("正在请求 DeepSeek，取消后仍可能计费。");
+      notice.innerHTML = "等待 DeepSeek…" + button("cancel", "取消本次") + button("pause", "暂停");
+    }
     const result = await api("action", cmd);
+    if (waiting === cmd) waiting = null;
     if (visit !== page) return;
+    notice.hidden = true;
     close();
     switch (cmd.action) {
+      case "backup":
+        return alertUser("已校验并保存至本机数据目录的 backups 文件夹。" + result.backup);
+      case "probe":
+        return alertUser("连接成功，模型列表包含 deepseek-flash。");
+      case "study":
       case "start":
         return navigate("run/" + result.id);
       case "import":
@@ -222,10 +266,24 @@ async function execute(cmd) {
     if (["next", "resume"].includes(cmd.action)) window.scrollTo(0, 0);
     if (cmd.action === "retry") $("#draft").focus();
   } catch (e) {
+    if (visit !== page) return;
+    if (cmd.consent) {
+      if (run) {
+        const updated = await api("run/" + run.id).catch(() => null);
+        if (visit === page && updated && updated.revision === run.revision) {
+          run.usage = updated.usage;
+          const box = $("#app .meter");
+          if (box) box.innerHTML = usage(run);
+        }
+      }
+      return alertUser(e.permanent ? e.message : "连接中断，请先核对进度与用量。可能已产生费用。");
+    }
     alertUser(
       e.permanent ? e.message : "本地服务未响应。输入仍保留，可重试本次操作。",
       e.permanent ? null : () => execute(cmd),
     );
+  } finally {
+    if (waiting === cmd) waiting = null;
   }
 }
 async function act(action, value) {
@@ -264,6 +322,52 @@ async function act(action, value) {
         return go("delete", { target: value, revision: item.revision });
       return;
     }
+    case "backup":
+      if (confirm("将所有课堂和资料复制到本机备份目录？删除原记录不会同时删除备份。")) return go("backup");
+      return;
+    case "settings":
+      return settings(dashboard.configured);
+    case "probe":
+      if (confirm("使用本机密钥向 DeepSeek 查询模型列表？不发送学习数据。"))
+        return go("probe", { consent: true });
+      return;
+    case "setup":
+      return setup(source, dashboard.configured);
+    case "offline":
+    case "deepseek":
+      return go("study", {
+        target: source.id, choice: action,
+        first: Number($("#first").value), last: Number($("#last").value),
+        budget: action === "offline" ? 0 : Number($("#budget").value),
+        limit: action === "offline" ? 10 : Number($("#limit").value),
+      });
+    case "up":
+    case "down": {
+      const unit = document.querySelector('.unit[data-index="' + value + '"]');
+      if (action === "up" && unit.previousElementSibling?.matches(".unit"))
+        unit.previousElementSibling.before(unit);
+      if (action === "down" && unit.nextElementSibling?.matches(".unit"))
+        unit.nextElementSibling.after(unit);
+      return;
+    }
+    case "direct":
+    case "teach": {
+      const units = [...document.querySelectorAll(".unit")];
+      const selected = units.slice(units.findIndex(u => u.dataset.index === value));
+      if (action === "direct" && !$("#objective").value.trim()) return alertUser("请先写下具体问题。");
+      return go("teach", { target: run.id, revision: run.revision,
+        text: action === "direct" ? $("#objective").value : "",
+        order: selected.map(u => Number(u.dataset.index)),
+        goals: selected.map(u => u.querySelector("input").value),
+      });
+    }
+    case "revisit":
+      return question(run, run.evidence.at(-1).events[Number(value)].text);
+    case "question":
+    case "later":
+      await flush();
+      return go(action, { target: run.id, revision: run.revision,
+        text: $("#question").value || (action === "question" && run.provider === "offline" ? "换个例子" : "") });
     case "import":
       return go("import", {
         text: originalFile ?? $("#material").value,
@@ -278,14 +382,24 @@ async function act(action, value) {
         last: Number($("#last").value),
       });
     case "deleteSource":
-      if (confirm("删除这一版本的原文、分段和选定范围？"))
+      if (confirm("永久删除这一版资料和所有关联课堂、草稿、作答与用量记录？"))
         return go("deleteSource", { target: value });
       return;
+    case "reviewPack":
+      return reviewPack(run);
+    case "packPreview": {
+      const fields = [...document.querySelectorAll(".pack input:checked")];
+      if (!fields.length) return alertUser("请先勾选至少一项。");
+      const selected = Object.fromEntries(fields.map(f => [f.value, f.closest(".pack").querySelector("textarea").value]));
+      const text = JSON.stringify(selected, null, 2);
+      return modal("复核包预览", `<p>仅下载下方内容。请核对遮盖结果，文件由你保管。</p>
+        <pre class="summary">${escape(text)}</pre>` + button("download", "下载到本机", "primary", "file", "review"));
+    }
     case "exportPreview": {
       const summary = {
-        课程: run.name,
+        课程: run.provider ? "资料课" : run.name,
         进度: run.number + "/" + run.total,
-        记录: run.evidence.map((e) => ({ 练习: e.title, 状态: e.tags })),
+        记录: run.evidence.map((e, i) => ({ 练习: run.provider ? i + 1 : e.title, 状态: e.tags })),
       };
       const text = JSON.stringify(summary, null, 2);
       modal(
@@ -303,7 +417,7 @@ async function act(action, value) {
         }),
       );
       a.href = url;
-      a.download = "zhistep-summary.json";
+      a.download = value === "review" ? "zhistep-review.json" : "zhistep-summary.json";
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       close();
@@ -314,18 +428,18 @@ async function act(action, value) {
     case "sources":
       return modal(
         "定位原文",
-        `<p>自拟示例 · ${escape(run.version)}</p>` +
+        `<p>${run.provider ? "选段快照" : "自拟示例"} · ${escape(run.version || run.name)}</p>` +
           run.sources
             .map(
               (s) =>
-                `<div class="snippet selected"><b>${escape(s.id)}</b><p>${escape(s.text)}</p></div>`,
+                `<div class="snippet selected"><b>${escape(s.id)}${s.version ? ` · v${s.version} [${s.start}, ${s.end})` : ""}</b><p class="quoted">${escape(s.text)}</p></div>`,
             )
             .join(""),
       );
     case "simulateMenu":
       return simulate(run);
     case "ask":
-      return ask();
+      return run.provider ? question(run) : ask();
     case "review":
       return modal(
         "本地人工复核",
@@ -341,6 +455,9 @@ async function act(action, value) {
       break;
     case "skip":
       if (!confirm("将本题移入待复习，不计错？")) return;
+      break;
+    case "recheck":
+      if ($("#objection").value.trim()) return alertUser("请先保存异议说明，或清空这段未提交的草稿。");
       break;
     case "hint":
       if (run.hintLevel >= 2) {
@@ -366,6 +483,7 @@ async function act(action, value) {
 }
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-do]");
+  if (waiting && ["pause", "cancel"].includes(b?.dataset.do)) return interrupt(b.dataset.do);
   if (!b || busy) return;
   busy = true;
   notice.hidden = true;
