@@ -34,6 +34,18 @@ python3.12 scripts/setup.py
 .venv/bin/python desktop/windows/build.py
 .venv/bin/python scripts/desktop_check.py
 .venv/bin/python scripts/browser_check.py
+.venv/bin/python scripts/controlled_check.py
+```
+
+Windows 下在项目根目录复用已有环境。构建前确认打包目录没有个人文件，构建工具已在 PATH。最后一个脚本需要先完成构建，使用合成响应，不读取密钥或调用供应商。
+
+```powershell
+.\.venv\Scripts\python.exe check.py
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+.\.venv\Scripts\python.exe desktop/windows/build.py
+.\.venv\Scripts\python.exe scripts/browser_check.py
+.\.venv\Scripts\python.exe scripts/desktop_check.py
+.\.venv\Scripts\python.exe scripts/controlled_check.py
 ```
 
 ## 验证范围

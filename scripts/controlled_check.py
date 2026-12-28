@@ -1,0 +1,172 @@
+"""Run the actual UI, desktop dispatcher and DeepSeek parser with a scripted transport."""
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+from time import monotonic
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from browser_check import fit, press
+from desktop_check import ORIGIN, SHIM, static
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from classroom import desktop, providers, server  # noqa: E402
+
+
+FIFO = "队列（queue）按先进先出处理。新来的请求加入队尾，每次处理只取队首一个请求。"
+CACHE = "缓存（cache）按写入时间计算有效期。经过的时间小于有效期才命中，否则需要重新读取。"
+
+
+class Script:
+    """Prescribed observations, never used by the application or in real classrooms."""
+
+    def __init__(self):
+        self.actions = []
+
+    def request(self, payload=None):
+        assert payload and payload["response_format"]["type"] == "json_object"
+        system, user = payload["messages"]
+        action = system["content"].split("动作 ")[1].split("。")[0]
+        data = json.loads(user["content"])
+        assert [s["id"] for s in data["sources"]] == ["P2"]
+        assert "不可发送" not in user["content"]
+        queue = data["sources"][0]["text"].strip() == FIFO
+        assert queue or data["sources"][0]["text"].strip() == CACHE
+        self.actions.append(action)
+        if action == "plan":
+            goals = ["找出等待最久的请求"] if queue else ["判断缓存过期", "识别有效期边界"]
+            result = dict(units=[dict(goal=g, requires=[], source_ids=["P2"], task="给出判断并说明依据")
+                                 for g in goals])
+        elif action == "lesson":
+            first = not data["prior_tasks"]
+            if queue:
+                exercise = "青、蓝、橙三个请求依次入队。处理一次后，下一个是谁？请说明理由。"
+                solution = "蓝。青先到先被取走，蓝随后排到队首。"
+            elif first:
+                exercise = "有效期是十分钟，当前缓存是否命中？请说明理由。"
+                solution = "此处故意缺少写入时刻，用于验证撤题。"
+            else:
+                exercise = "有效期十分钟，恰好已经过十分钟。是否命中？请说明理由。"
+                solution = "不命中。等于十分钟不满足严格小于的条件。"
+            result = dict(public=dict(source_ids=["P2"], explanation="只使用所给规则进行判断。",
+                                      exercise=exercise),
+                          private=dict(solution=solution, trap="误读规则的适用顺序",
+                                       hints=["找出操作前的状态。", "逐字对照条件中的限制词。"],
+                                       criteria=[dict(id="R1", requirement="判断", accept="同义判断"),
+                                                 dict(id="R2", requirement="理由", accept="等价解释")]))
+        elif action == "grade":
+            if queue:
+                if data["answer"] == "中间那个吧":
+                    result = dict(verdict="unclear", feedback="你指的是原顺序中的哪一个请求？", focus="指代",
+                                  checks=[dict(id="R1", status="uncertain", quote="中间那个"),
+                                          dict(id="R2", status="missing", quote="")])
+                else:
+                    assert data["answer"] == "蓝色，排在它前面的青已被取走"
+                    result = self.correct("蓝色", "排在它前面的青已被取走")
+            elif "恰好" not in data["item"]["public"]["exercise"]:
+                assert data["answer"] == "缺少写入时间"
+                result = dict(verdict="invalid", checks=[], feedback="缺少写入时间，无法判断。", focus="")
+            else:
+                assert data["answer"] == "未命中，等于就已经失效"
+                result = self.correct("未命中", "等于就已经失效")
+        else:
+            raise AssertionError(action)
+        return dict(choices=[dict(message=dict(content=json.dumps(result)), finish_reason="stop")],
+                    usage=dict(prompt_tokens=222, completion_tokens=44))
+
+    @staticmethod
+    def correct(result, explanation):
+        return dict(verdict="correct", feedback="结论和理由均符合材料。", focus="",
+                    checks=[dict(id="R1", status="met", quote=result),
+                            dict(id="R2", status="met", quote=explanation)])
+
+
+def exercise(browser, script, material):
+    page = browser.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_default_timeout(5000)
+
+    def invoke(request):
+        result = desktop.response(json.dumps(request))
+        assert result["status"] == 200, result
+        if request["path"].startswith("run/"):
+            body = json.dumps(result, ensure_ascii=False)
+            assert all(k not in body for k in ("不可发送", '"private"', '"criteria"', "找出操作前的状态"))
+        return result
+
+    page.route("**/*", static)
+    page.add_init_script(SHIM)
+    page.expose_function("rpc", invoke)
+    page.goto(ORIGIN + "/index.html")
+    page.locator('[data-do="library"]').click()
+    page.locator("#material").fill("# 不可发送\n" + material + "\n\n不可发送的尾段")
+    press(page, "保存并预览")
+    page.locator("#first").fill("2")
+    page.locator("#last").fill("2")
+    press(page, "用选段上课")
+    page.locator("#budget").fill("20")
+    press(page, "创建 DeepSeek 课堂")
+    expect(page.get_by_text("准备一节短课", exact=True)).to_be_visible()
+    page.once("dialog", lambda d: d.dismiss())
+    press(page, "生成小节计划")
+    assert not script.actions
+    page.on("dialog", lambda d: d.accept())
+    start = monotonic()
+    press(page, "生成小节计划")
+    page.locator('[data-do="teach"]').first.click()
+    draft = page.locator("#draft")
+    expect(draft).to_be_visible()
+    print(f"Scripted plan + lesson {monotonic() - start:.2f}s")
+    assert script.actions == ["plan", "lesson"]
+    fit(page)
+    if material == FIFO:
+        draft.fill("中间那个吧")
+        press(page, "提交回答")
+        expect(page.get_by_text("需要澄清", exact=True)).to_be_visible()
+        press(page, "补充作答")
+        draft.fill("蓝色，排在它前面的青已被取走")
+        press(page, "暂停")
+        press(page, "继续学习")
+        expect(draft).to_have_value("蓝色，排在它前面的青已被取走")
+        press(page, "提交回答")
+        expect(page.get_by_text("订正完成", exact=True)).to_be_visible()
+        assert script.actions == ["plan", "lesson", "grade", "grade"]
+    else:
+        draft.fill("缺少写入时间")
+        press(page, "提交回答")
+        expect(page.locator("#objection")).to_be_visible()
+        page.reload()
+        expect(page.get_by_text("题目待核实", exact=True)).to_be_visible()
+        press(page, "本地人工复核")
+        press(page, "核实撤销")
+        press(page, "下一题")
+        draft.fill("未命中，等于就已经失效")
+        press(page, "提交回答")
+        expect(page.get_by_text("本次独立完成", exact=True)).to_be_visible()
+        assert script.actions == ["plan", "lesson", "grade", "lesson", "grade"]
+    press(page, "查看小结")
+    expect(page.get_by_text("本课小结")).to_be_visible()
+    assert not errors, errors
+    page.close()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH") or shutil.which("chromium"))
+        try:
+            for material in (FIFO, CACHE):
+                script = Script()
+                with (patch.object(server, "DB", Path(tmp) / "cases.sqlite3"),
+                      patch.object(providers, "configured", return_value=True),
+                      patch.object(providers, "HTTPSConnection", side_effect=AssertionError("network")),
+                      patch.object(providers.DeepSeekProvider, "request", side_effect=script.request)):
+                    exercise(browser, script, material)
+            print("PASS scripted consent, scope, ambiguity, correction, invalid task, void and next")
+        finally:
+            browser.close()
