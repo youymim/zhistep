@@ -8,7 +8,7 @@
 
 ## Windows 网页版双击启动
 
-1. 登录 GitHub，[下载 work 分支 ZIP](https://github.com/youymim/zhistep/archive/refs/heads/work.zip)，右键选择「全部解压」。建议解压到当前用户有写入权限的文件夹。
+1. [下载 work 分支 ZIP](https://github.com/youymim/zhistep/archive/refs/heads/work.zip)，右键选择「全部解压」。建议解压到当前用户有写入权限的文件夹。
 2. 打开含 `run.py` 的文件夹，双击 **启动知阶.bat**。已安装 Python 3.12 或 Python 安装管理器时，无需手敲命令或安装 Git。若系统提示确认安装，请按提示操作。
 3. 第一次需要联网安装运行环境。课堂就绪后自动打开浏览器。上课时保留启动窗口，结束时按 Ctrl+C。下次继续双击同一文件。
 
@@ -50,6 +50,10 @@ python3.12 scripts/setup.py
 学习数据保存在运行服务的电脑上，默认文件为 `data/classroom.sqlite3`。在 **体验示例课 → 我的课堂** 删除单次课堂，在资料库删除某一版本。删除后无法从课堂恢复。下载到电脑的摘要需自行管理。
 
 ## 开发和交接
+
+在本地 Codex 打开 `youymim/zhistep` 的 Git 项目目录，日常开发使用 [work 分支](https://github.com/youymim/zhistep/tree/work)。首次克隆和后续同步见 [环境与授权](docs/环境与授权.md)。第二阶段的 [完整开发提示词](docs/phase-2.md) 与代码一起维护。新对话可直接发送以下指令。
+
+> 在本地继续开发知阶。先核对仓库及本地改动，安全同步 origin/work，保留未提交和未推送的工作。读 AGENTS.md、STATUS.md、docs/phase-2.md，从第一个未完成项继续开发、测试，更新进度并推送 work，核对远程提交。未经授权不调用付费 API。
 
 安装脚本会运行依赖检查、原有教学检查与课堂单元测试。浏览器复测命令、结果和限制见 [阶段一验收](docs/阶段一验收.md)。新对话从最近交付分支的 [AGENTS.md](AGENTS.md) 和 [STATUS.md](STATUS.md) 继续。
 
