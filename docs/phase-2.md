@@ -4,7 +4,7 @@
 
 ## 1. 恢复项目与任务边界
 
-- GitHub 仓库为 https://github.com/youymim/zhistep ，延续 work 分支。先确认远程分支、工作区、最近提交和未推送的本地改动。若本地已有较新实现，保留并核对差异，不要用旧版覆盖。不要擅自合并到 main。
+- GitHub 仓库为 https://github.com/youymim/zhistep ，统一在 `main` 分支开发、测试、提交和推送。先确认远程分支、工作区、最近提交和未推送的本地改动。若本地已有较新实现，保留并核对差异，不要用旧版覆盖。先核对本地工作与 `origin/main` 的差异，安全同步后继续。除非仓库规则或用户另有要求，不另开开发分支。
 - 先读 AGENTS.md、STATUS.md、GPT-开发任务书.md 的阶段二及开头修订，再按需看 docs/决策.md、docs/Windows桌面版.md、docs/环境与授权.md、docs/试讲与验收.md、prompts、schemas、examples、contracts.py、appeals.py 和对应测试。遵守原有教学协议和数据保护要求。
 - 我已初步体验第一阶段，同意开始第二阶段。两日试学和 Windows 真机验证如未完成就保留待验标记，可与开发并行。若部分功能已存在，先验证再补差距。不要重复搭建环境或重写应用。
 - 沿用原有视觉风格与 Windows 独立窗口。应用启动、续课和学习均无需手动开浏览器或命令行。继续兼容原来的模拟课、网页开发入口及已有存档。
