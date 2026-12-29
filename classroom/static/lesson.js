@@ -59,7 +59,8 @@ export function progress(r) {
           `<details class="saved"><summary>${i + 1}. ${escape(row.title)}<small>${row.tags.join(" · ")}</small></summary>${row.events.map((e) => record(e)).join("") || "还没有作答。"}</details>`,
       )
       .join("") +
-    usage(r) + `<p>模拟作答不算独立证据。可在学习计划中查看复测安排。</p>${button("exportPreview", "预览脱敏记录", "outline", "file")}${r.evidence.at(-1)?.events.some(e => e.verdict) ? button("reviewPack", "本题复核包", "outline") : ""}`
+    (r.held?.length ? `<p>资料待补 · ${escape(r.held.join("、"))}。已保留在课程重点，未计作答。</p>` : "") +
+    usage(r) + `<p>模拟作答不算独立证据。可在学习计划中查看复测安排。</p>${button("exportPreview", "预览脱敏记录", "outline", "file")}${r.state !== "awaitLesson" && r.evidence.at(-1)?.events.some(e => e.verdict) ? button("reviewPack", "本题复核包", "outline") : ""}`
   );
 }
 export function simulate(r) {
@@ -100,7 +101,7 @@ function renderControls(r) {
 function nextStep(r) {
   const unverified = r.evidence.filter(row => !row.tags.includes("本次独立完成"));
   const target = unverified[0] || r.evidence.at(-1);
-  if (!target) return "";
+  if (!target) return button("calendarTab","查看课程重点","primary","","points") + button("home","返回首页","outline");
   const summary = unverified.length
     ? "尚未验证独立完成的目标 · " + unverified.map(row => escape(row.title)).join("、")
     : "本课各题已有独立作答，长期保持情况仍需跨日检验。";
@@ -117,6 +118,21 @@ export function lesson(r) {
  ${r.paused ? button("resume", "恢复学习", "primary", "arrow") : ""}${progress(r)}
  ${r.finished ? nextStep(r) : ""}</section></div>`;
   if (r.state === "planning") return planning(r);
+  if (r.state === "awaitLesson") {
+    const issue = r.issue;
+    const reasons = {missing_source:"缺少资料",conflict:"来源冲突",unreadable:"原文无法辨认"};
+    return `<div class="narrow"><section class="card">
+      <small>${escape(r.name)} · ${escape(r.sources.map(s => s.id).join("、"))}</small>
+      <h1>${escape(r.title)}</h1>
+      ${issue ? `<h3>${reasons[issue.blocked]}</h3><p class="quoted">${escape(issue.need)}</p>
+        <p>尚未出题，不计入作答。${r.testing ? "核对资料后本次仅作辅导。" : ""}${issue.updated ? "已更新本目标选段，等待重新备课。" : "可以重新选段，或先把目标留在课程重点。"}</p>`
+        : "<p>上一目标已留在课程重点。继续前可核对本目标的出处。</p>"}
+      <div class="actions">${button("sources","出处","link")}
+        ${issue ? button("pickSupport","重新选段","outline") : ""}
+        ${button("loadUnit",issue ? "重新备课" : "开始下一目标","primary")}
+        ${issue ? button("parkUnit",r.number + 1 < r.total ? "暂存并继续" : "暂存并结束本课","outline") : ""}</div>
+      <div class="meter">${usage(r)}</div></section></div>`;
+  }
   const events = r.evidence.at(-1).events;
   const eligible = events.findLast((e) => e.verdict);
   return `<div class="narrow classroom"><div class="line crumb"><span>${escape(r.name)}</span><strong>第 ${r.number} / ${r.total} 题</strong></div>

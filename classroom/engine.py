@@ -148,6 +148,22 @@ def evidence(run, previous=()):
 
 
 def public(run, previous=()):
+    base = {k: run[k] for k in ("id", "course", "name", "revision", "paused", "finished", "duration")}
+    blockers = run.get("blockedUnits", {})
+    base["held"] = [unit["goal"] for key, unit in zip(run.get("unitIds", [])[len(run.get("units", [])):],
+                                                       run.get("parked", [])) if key in blockers]
+    if run.get("awaitLesson"):
+        index = len(run["steps"])
+        unit = run["units"][index]
+        issue = blockers.get(run["unitIds"][index])
+        return base | dict(provider=run["provider"], number=index, total=len(run["units"]),
+                           title=unit["goal"], state="awaitLesson", issue=issue, sourceId=run["sourceId"],
+                           testing=bool(run.get("prior") or run.get("mode")),
+                           sources=[s for s in run["sources"] if s["id"] in unit["source_ids"]],
+                           evidence=evidence(run, previous))
+    if run["finished"] and not run["steps"]:
+        return base | dict(provider=run["provider"], number=0, total=0,
+                           state="finished", title="待补资料", evidence=[])
     if not run["steps"]:
         review = bool(run.get("prior"))
         return {k: run[k] for k in ("id", "course", "name", "revision", "paused", "finished",
@@ -158,9 +174,7 @@ def public(run, previous=()):
     step = run["steps"][-1]
     lesson = step["lesson"]
     hidden = blind(step)
-    return {
-        k: run[k] for k in ("id", "course", "name", "revision", "paused", "finished", "duration")
-    } | dict(
+    return base | dict(
         provider=run.get("provider"),
         number=len(run["steps"]),
         total=len(run["keys"]),

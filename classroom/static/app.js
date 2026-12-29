@@ -86,11 +86,12 @@ const clock = studyClock(
 const planning = planningUI({ app, api, navigate, command, execute, clock, alertUser });
 let timedStep;
 function draw() {
-  const next = run.finished || run.paused ? null : run.id + "/" + run.number;
+  const waitingForUnit = run.state === "awaitLesson";
+  const next = run.finished || run.paused ? null : run.id + "/" + run.number + (waitingForUnit ? "/prepare" : "");
   if (timedStep !== next) {
     clock.stop();
     timedStep = next;
-    if (next) clock.enter({target:run.id, last:Math.max(0, run.number - 1)}, run.remaining);
+    if (next) clock.enter({target:run.id, last:waitingForUnit ? run.number : Math.max(0, run.number - 1)}, run.remaining);
   }
   $(".mode").textContent = run.provider === "deepseek" ? "DeepSeek" : "模拟教学";
   app.innerHTML = lesson(run);
@@ -321,7 +322,7 @@ async function execute(cmd) {
     run = updated;
     if (location.hash !== "#run/" + run.id) return navigate("run/" + run.id);
     draw();
-    if (["next", "resume"].includes(cmd.action)) window.scrollTo(0, 0);
+    if (["next", "resume", "loadUnit", "parkUnit"].includes(cmd.action)) window.scrollTo(0, 0);
     if (cmd.action === "retry") $("#draft").focus();
   } catch (e) {
     if (visit !== page) return;
@@ -409,6 +410,30 @@ async function act(action, value) {
         unit.nextElementSibling.after(unit);
       return;
     }
+    case "pickSupport": {
+      const current = run;
+      const doc = await api("source/" + run.sourceId);
+      if (current !== run) return;
+      const chars = Array.from(doc.original);
+      const bounds = run.sources.map(s => s.number);
+      const field = (id, n) => `<input id="${id}" type="number" min="1" max="${doc.spans.length}" value="${n}">`;
+      modal("重新选择这个目标的资料", `<p>同一版本内选 1–6 段，最多 12000 字。这里只更新本题选段，已出题目和原答不变。</p>
+        <div class="actions"><label>起始段${field("supportFirst",Math.min(...bounds))}</label>
+        <label>结束段${field("supportLast",Math.max(...bounds))}</label></div>
+        <div id="supportPreview" class="quoted"></div>${button("supplement","保存本题选段","primary")}`);
+      const show = () => {
+        const start = $("#supportFirst").valueAsNumber, end = $("#supportLast").valueAsNumber;
+        $("#supportPreview").textContent = start >= 1 && end <= doc.spans.length && start <= end && end-start<6
+          ? doc.spans.slice(start-1,end).map(s => "P"+s.number+"　"+chars.slice(s.start,s.end).join("")).join("\n\n")
+          : "请选取有效的 1–6 段。";
+      };
+      $("#supportFirst").oninput = $("#supportLast").oninput = show;
+      show();
+      return;
+    }
+    case "supplement":
+      return go("supplement",{target:run.id,revision:run.revision,first:$("#supportFirst").valueAsNumber,
+        last:$("#supportLast").valueAsNumber});
     case "beginReview":
       return go("teach", { target:run.id, revision:run.revision, order:[0], goals:[run.units[0].goal] });
     case "diagnoseUnit":

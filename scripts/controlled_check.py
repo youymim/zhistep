@@ -216,6 +216,91 @@ def exercise(browser, script, material):
     page.close()
 
 
+def blocked_lesson(browser):
+    page = browser.new_page()
+    page.set_default_timeout(5000)
+    errors, sent = [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("dialog", lambda d: d.accept())
+    page.route("**/*", static)
+    page.add_init_script(SHIM)
+    page.expose_function("rpc", lambda request: desktop.response(json.dumps(request)))
+
+    def request(payload):
+        system, user = payload["messages"]
+        action = system["content"].split("动作 ")[1].split("。")[0]
+        data = json.loads(user["content"])
+        ids = [s["id"] for s in data["sources"]]
+        sent.append((action,ids))
+        if action == "plan":
+            result = dict(units=[dict(goal=title,requires=[],task="写一个整数",source_ids=[src])
+                                 for title,src in [("所需印章","P1"),("算出余额","P3")]])
+        elif action == "lesson" and ids == ["P1"]:
+            result = dict(blocked="missing_source",need="缺少兑换条件 <img src=x>")
+        elif action == "lesson":
+            if ids == ["P3"]:
+                question = "余额增加前是多少？"
+            else:
+                assert ids == ["P1","P2"]
+                question = "兑换一张需要几枚？"
+            result = dict(public=dict(explanation="只核对已知量。",exercise=question,source_ids=ids),
+                          private=dict(solution="根据条件为 5。",hints=["先找限定条件。","看第一项已知量。"],
+                                       trap="遗漏初始条件",criteria=[dict(id="R1",requirement="整数",accept="5")]))
+        else:
+            assert action == "grade" and data["answer"] == "5"
+            result = dict(verdict="correct",feedback="与题意相符。",focus="",
+                          checks=[dict(id="R1",status="met",quote="5")])
+        return dict(choices=[dict(message=dict(content=json.dumps(result)),finish_reason="stop")],
+                    usage=dict(prompt_tokens=330,completion_tokens=99))
+
+    with patch.object(providers.DeepSeekProvider, "request", side_effect=request):
+        page.goto(ORIGIN + "/index.html")
+        page.locator('[data-do="library"]').click()
+        page.locator("#material").fill("本店可兑换书签。\n\n兑换一张需要五枚印章。\n\n余额为五元，增加一元。")
+        press(page,"保存并预览")
+        press(page,"用选段上课")
+        page.locator("#budget").fill("20")
+        press(page,"创建 DeepSeek 课堂")
+        press(page,"生成小节计划")
+        page.locator('[data-do="teach"]').first.click()
+        expect(page.locator("main")).to_contain_text("缺少兑换条件")
+        expect(page.locator("main img")).to_have_count(0)
+        expect(page.locator("#draft")).to_have_count(0)
+        fit(page)
+        page.reload()
+        press(page,"暂存并继续")
+        expect(page.locator("main")).to_contain_text("算出余额")
+        assert len(sent) == 2
+        press(page,"开始下一目标")
+        page.locator("#draft").fill("5")
+        press(page,"提交回答")
+        press(page,"查看小结")
+        expect(page.locator("main")).to_contain_text("资料待补")
+        press(page,"查看学习计划")
+        press(page,"课程重点")
+        topic = page.locator(".topic").filter(has_text="所需印章")
+        topic.locator("summary").click()
+        press(page,"补充资料")
+        page.locator("#reviewBudget").fill("10")
+        press(page,"打开待补目标")
+        press(page,"重新选段")
+        page.locator("#supportLast").fill("2")
+        expect(page.locator("#supportPreview")).to_contain_text("五枚印章")
+        press(page,"保存本题选段")
+        expect(page.locator("main")).to_contain_text("已更新本目标选段")
+        assert len(sent) == 4
+        press(page,"重新备课")
+        page.locator("#draft").fill("5")
+        press(page,"提交回答")
+        press(page,"查看小结")
+        expect(page.locator("main")).to_contain_text("本次独立完成")
+        assert sent == [("plan",["P1","P2","P3"]),("lesson",["P1"]),("lesson",["P3"]),
+                        ("grade",["P3"]),("lesson",["P1","P2"]),("grade",["P1","P2"])]
+        assert not errors,errors
+    page.close()
+    print("PASS blocked lesson, park, continue, select local support and resume with scoped consent")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH") or shutil.which("chromium"))
@@ -227,6 +312,10 @@ if __name__ == "__main__":
                       patch.object(providers, "HTTPSConnection", side_effect=AssertionError("network")),
                       patch.object(providers.DeepSeekProvider, "request", side_effect=script.request)):
                     exercise(browser, script, material)
+            with (patch.object(server,"DB",Path(tmp)/"blocked.sqlite3"),
+                  patch.object(providers,"configured",return_value=True),
+                  patch.object(providers,"HTTPSConnection",side_effect=AssertionError("network"))):
+                blocked_lesson(browser)
             print("PASS scripted consent, scope, ambiguity, correction, invalid task, void and next")
         finally:
             browser.close()

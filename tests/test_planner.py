@@ -420,3 +420,19 @@ class Integration(unittest.TestCase):
         self.move(fresh,"next")
         self.assertEqual(self.get(key)["nextReview"], planner.after(self.today,1))
         self.assertTrue(self.get(key)["locked"])
+
+    def test_shared_schedule_opens_member_with_earliest_date(self):
+        extra = self.add("列表别名",course="另一门课")
+        self.change("pointRule","append",override="S",locked=True,due=planner.after(self.today,3))
+        self.change("pointRule",extra,override="A",share="append",due=self.today)
+        entries = [t for t in tasks(server.planner_view()) if t["id"]=="append"]
+        self.assertEqual(len(entries),1)
+        self.assertEqual((entries[0]["point"],entries[0]["course"],entries[0]["due"]),
+                         (extra,"另一门课",self.today))
+        self.change("deferReview",extra)
+        self.assertEqual(self.get("append")["due"],planner.after(self.today,3))
+        self.assertEqual(self.get(extra)["due"],planner.after(self.today,1))
+        self.change("pointRule",extra,override="C",share="append",due=self.today)
+        entry = next(t for t in tasks(server.planner_view()) if t["id"]=="append")
+        self.assertEqual(entry["point"],"append")
+        self.assertEqual(entry["due"],planner.after(self.today,3))

@@ -47,7 +47,7 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
   async function learn(p, kind) {
     if (!p) return navigate("planner");
     if (p.resume) return open(p.resume);
-    if (["前置","阅读"].includes(kind) || (p.level === "C" && !kind))
+    if (["前置","阅读"].includes(kind) || (p.level === "C" && !kind && !p.issue))
       return navigate("focus/" + p.id);
     if (p.launch) return execute(command("focus",{choice:p.id, diagnose:kind==="诊断", retest:kind==="复测"}));
     if (p.owner) {
@@ -55,7 +55,7 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
       if (original.provider === "deepseek") {
         modal("新一轮练习", `<p>复用所选片段和目标，新建课堂。不会覆盖旧作答，发送前仍需确认。</p>
           ${budgetForm(plan.prices,"reviewBudget")}
-          ${plan.prices ? button("newReview",p.evidenceRun ? "创建复测课堂" : "创建单目标课堂","primary","",p.id) : ""}`);
+          ${plan.prices ? button("newReview",p.issue ? "打开待补目标" : p.evidenceRun ? "创建复测课堂" : "创建单目标课堂","primary","",p.id) : ""}`);
         return;
       }
       return execute(command("revisit",{target:p.owner, first:p.unit, choice:p.id}));

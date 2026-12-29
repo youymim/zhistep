@@ -93,11 +93,15 @@ class Generation:
                 reply = self.provider.complete(action, prompt)
                 tokens = reply.tokens
                 result = validate(action, data, reply.content, reply.finish)
-                if "blocked" in result:
-                    state = "blocked"
-                    raise Invalid("材料不足或有冲突。" + result["need"][:300])
-                # Never let an invalid Unicode escape poison subsequent database reads.
+                # Check even the text of a blocked response before persisting it.
                 json.dumps(result, ensure_ascii=False).encode("utf-8")
+                if "blocked" in result:
+                    if not result["need"].strip():
+                        raise ValueError("missing explanation")
+                    state = "blocked"
+                    if action == "lesson":
+                        return dict(blocked=result["blocked"], need=result["need"].strip()[:300])
+                    raise Invalid("材料不足或有冲突。" + result["need"][:300])
                 if action == "plan" and any(len(u["goal"]) > 300 for u in result["units"]):
                     raise ValueError("goal too long")
                 if action == "lesson":

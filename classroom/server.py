@@ -321,14 +321,18 @@ def act(cmd: Command):
                 run = get_run(db, target)
                 if run["revision"] != cmd.revision:
                     return error("另一页面已更新课堂。请先复制草稿，再刷新确认进度。", 409)
-                if cmd.action == "annotate":
+                if cmd.action == "supplement":
+                    require(run["course"] == "material")
+                    study.supplement(run, get_source(db, run["sourceId"]), cmd)
+                    run["revision"] += 1
+                elif cmd.action == "annotate":
                     reflection.annotate(run, cmd)
                     run["revision"] += 1
                 elif cmd.action == "cancel":
                     require(run["course"] == "material")
                     run["revision"] += 1
                 elif run["course"] == "material" and cmd.action not in ("delete", "pause", "resume"):
-                    previous = history(db) if cmd.action in ("teach", "next") else ()
+                    previous = history(db) if cmd.action in ("teach", "next", "loadUnit") else ()
                     db.commit()
                     study.change(run, cmd, previous, generation.Generation(db, run, cmd))
                     db.execute("BEGIN IMMEDIATE")

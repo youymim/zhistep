@@ -310,6 +310,93 @@ class Study(unittest.TestCase):
         self.assertEqual(usage["calls"][0]["input"],111)
         self.assertRaisesRegex(Invalid,"费率",self.do,"teach",order=[0],goals=["读数"],consent=True)
 
+    def test_blocked_middle_goal_can_be_parked_and_repaired_without_regrading(self):
+        sid = self.send("import",text=A+"\n\n"+B+"\n\namount = 2\namount += 8\nprint(amount)")["id"]
+        self.uid = self.send("study",target=sid,choice="deepseek",budget=25,first=1,last=3)["id"]
+        with patch.object(DeepSeekProvider,"complete",side_effect=self.fake):
+            self.do("plan",consent=True)
+            self.do("teach",order=[0,1,2],goals=["余额","座位","合计"],consent=True)
+            self.do("submit",text="30",consent=True)
+        first = self.view()["evidence"]
+        blocked = Reply(json.dumps(dict(blocked="missing_source",need="请补充变量的初始值。")),"stop",(80,20))
+        with patch.object(DeepSeekProvider,"complete",return_value=blocked) as call:
+            self.do("next",consent=True)
+            self.assertEqual(call.call_count,1)
+        self.assertEqual(self.view()["state"],"awaitLesson")
+        self.assertEqual(self.view()["evidence"],first)
+        self.assertEqual(self.view()["issue"]["blocked"],"missing_source")
+        self.do("pause")
+        self.do("resume")
+        self.assertRaises(Invalid,self.do,"submit",text="8",consent=True)
+        self.do("parkUnit")
+        self.assertEqual(self.view()["title"],"合计")
+        self.assertRaises(Invalid,self.do,"loadUnit")
+        with patch.object(DeepSeekProvider,"complete",side_effect=self.fake):
+            self.do("loadUnit",consent=True)
+            self.assertEqual([s["id"] for s in self.view()["sources"]],["P3"])
+            self.do("submit",text="10",consent=True)
+        self.do("next")
+        self.assertEqual(self.view()["held"],["座位"])
+        self.assertEqual(len(self.view()["evidence"]),2)
+        old = self.uid
+        saved = self.view()["evidence"]
+        plan = server.planner_view()
+        point = next(p for p in plan["points"] if p["title"] == "座位")
+        self.assertEqual(point["label"],"尚未验证")
+        self.assertIn(point["id"],[d["id"] for d in plan["deferred"]])
+        self.uid = self.send("revisit",target=old,first=point["unit"],choice=point["id"],budget=10)["id"]
+        self.assertEqual(self.view()["state"],"awaitLesson")
+        self.assertRaises(Invalid,self.do,"supplement",first=2,last=2)
+        self.do("supplement",first=2,last=3)
+        self.assertEqual(self.view()["usage"]["calls"],[])
+        with patch.object(DeepSeekProvider,"complete",side_effect=self.fake):
+            self.do("loadUnit",consent=True)
+            self.assertEqual([s["id"] for s in self.calls[-1][1]["sources"]],["P2","P3"])
+            self.do("submit",text="8",consent=True)
+        self.do("next")
+        self.assertEqual(server.classroom(old)["evidence"],saved)
+        fixed = next(p for p in server.planner_view()["points"] if p["id"]==point["id"])
+        self.assertFalse(fixed["issue"])
+        self.assertEqual(fixed["location"],"P2、P3")
+        self.assertEqual(fixed["label"],"本次独立完成")
+
+    def test_parked_retest_retains_anchor_and_records_material_help(self):
+        self.begin("deepseek",budget=10)
+        with patch.object(DeepSeekProvider,"complete",side_effect=self.fake):
+            self.do("plan",consent=True)
+            self.do("teach",order=[0],goals=["读数"],consent=True)
+            self.do("submit",text="30",consent=True)
+            self.do("next")
+        original = self.uid
+        self.uid = self.send("revisit",target=original,first=0,budget=10)["id"]
+        blocked = Reply(json.dumps(dict(blocked="unreadable",need="核对换行。")),"stop",(90,20))
+        with patch.object(DeepSeekProvider,"complete",return_value=blocked):
+            self.do("teach",order=[0],goals=["读数"],consent=True)
+        self.assertTrue(self.view()["testing"])
+        self.do("parkUnit")
+        self.uid = self.send("revisit",target=self.uid,first=0,budget=10)["id"]
+        with patch.object(DeepSeekProvider,"complete",side_effect=self.fake):
+            self.do("loadUnit",consent=True)
+            self.assertEqual(self.calls[-1][1]["mode"],"review")
+            self.do("submit",text="25",consent=True)
+        self.assertIn("受助完成",self.view()["evidence"][0]["tags"])
+        with closing(server.connect()) as db:
+            self.assertEqual(server.get_run(db,self.uid)["steps"][0]["reviewOf"],[original,0])
+
+    def test_park_only_goal_and_delete_all_related_data(self):
+        self.begin("deepseek",budget=10)
+        blocked = Reply(json.dumps(dict(blocked="conflict",need="两处规则有冲突。")),"stop",(90,25))
+        with patch.object(DeepSeekProvider,"complete",return_value=blocked):
+            self.do("teach",text="找出规则",consent=True)
+        self.do("parkUnit")
+        self.assertTrue(self.view()["finished"])
+        self.assertFalse(self.view()["evidence"])
+        self.assertEqual(self.view()["held"],["找出规则"])
+        self.assertFalse(server.planner_view()["recap"]["errors"])
+        self.assertTrue(any(p.get("issue") for p in server.planner_view()["points"]))
+        self.send("deleteSource",target=self.source)
+        self.assertFalse(any(p.get("issue") for p in server.planner_view()["points"]))
+
     def test_custom_timeout_and_output_limit_reach_transport(self):
         self.begin("deepseek",budget=10,maxOutput=888,timeout=12)
         self.transport.side_effect = None

@@ -9,7 +9,7 @@ from contracts import messages
 from .engine import STUCK, attempts, guard, record_grade, require, transition
 
 
-def prepare(source, cmd):
+def excerpts(source, cmd):
     spans = source["spans"]
     require(1 <= cmd.first <= cmd.last <= len(spans), "请选择有效段号。")
     sources = []
@@ -19,6 +19,11 @@ def prepare(source, cmd):
                             text=source["original"][span["start"]:span["end"]]))
     require(any(s["kind"] != "heading" for s in sources), "只有标题，请补充正文或示例。")
     require(sum(len(s["text"]) for s in sources) <= 12000, "请缩小选段至 12000 字以内。")
+    return sources
+
+
+def prepare(source, cmd):
+    sources = excerpts(source, cmd)
     require(cmd.choice in ("offline", "deepseek"))
     if cmd.choice == "deepseek":
         require(cmd.budget > 0, "请先填写本课预算（美分）。")
@@ -70,11 +75,17 @@ def revisit(old, cmd):
     prior = [s["lesson"]["item"]["public"]["exercise"][:300]
              for s in old["steps"][cmd.first:cmd.first + 1]]
     keys = [s["lesson"]["key"] for s in old["steps"][cmd.first:cmd.first + 1]]
+    blocker = old.get("blockedUnits", {}).get(key)
+    anchor = [old["id"], cmd.first] if prior else None
+    if blocker and old.get("prior"):
+        # A parked review still belongs to its original attempt, even after reopening.
+        prior, keys, anchor = old["prior"], old["priorKeys"], old.get("reviewOf")
     return dict(course="material", priorKeys=keys, name=old["name"], sourceId=old["sourceId"],
-                unitIds=[key], reviewOf=[old["id"], cmd.first] if prior else None,
+                awaitLesson=bool(blocker), blockedUnits={key: blocker} if blocker else {},
+                unitIds=[key], reviewOf=anchor,
                 sources=related(old, unit["source_ids"]), provider=old["provider"],
                 budget=cmd.budget, limit=cmd.limit, duration=old["duration"], prior=prior, reviewGoal=unit["goal"],
-                steps=[], units=[unit], keys=[], revision=0, paused=False, finished=False)
+                steps=[], units=[unit], keys=[0] if blocker else [], revision=0, paused=False, finished=False)
 
 
 def related(run, ids):
@@ -106,6 +117,16 @@ def teach(run, previous, ask):
     if run.get("prior"):
         data.update(mode="review", prior_tasks=run["prior"])
     item = ask("lesson", data)
+    index = len(run["steps"])
+    key = unit_id(run, index)
+    if "blocked" in item:
+        if not run.get("unitIds"):
+            run["unitIds"] = [unit_id(run, i) for i in range(len(catalog(run)))]
+        run.setdefault("blockedUnits", {})[key] = item
+        run["awaitLesson"] = True
+        return
+    issue = run.get("blockedUnits", {}).pop(key, None)
+    run.pop("awaitLesson", None)
     exercise = item["public"]["exercise"]
     key = sha256(exercise.encode()).hexdigest()
     seen = any(s["lesson"]["key"] == key for r in previous for s in r["steps"])
@@ -122,7 +143,10 @@ def teach(run, previous, ask):
                 for i, old in enumerate(past["steps"]) if unit_id(past, i) == unit_id(run, 0)
             )
             require(not (seen or repeated), "复测题与已见题重复或仅替换了数值和变量，未记成绩。请换题重试。")
-    run["steps"].append(dict(lesson=lesson, events=[], draft="", state="open", seen=seen,
+    events = []
+    if issue and mode:
+        events.append(dict(kind="核对资料", text="先测期间已重新查看相关材料，本题只记辅导。", help=True))
+    run["steps"].append(dict(lesson=lesson, events=events, draft="", state="open", seen=seen,
                              mode=mode, priorKeys=run.get("priorKeys", []), reviewOf=run.get("reviewOf")))
 
 
@@ -147,9 +171,42 @@ def review(step, ask):
                        text=f"{label}（仍冻结） · {advice['reason']} {advice['repair']}"))
 
 
+def supplement(run, source, cmd):
+    """Rebind only an unpresented goal. Never mutate an earlier task's excerpts."""
+    require(run.get("awaitLesson") and not run["paused"] and not run["finished"])
+    index = len(run["steps"])
+    require(unit_id(run, index) in run["blockedUnits"])
+    require(cmd.last - cmd.first < 6, "单个目标最多选 6 段。")
+    selected = excerpts(source, cmd)
+    ids = [s["id"] for s in selected]
+    require(ids != run["units"][index]["source_ids"], "选段没有变化，可直接重试。")
+    merged = {s["id"]: s for s in run["sources"] + selected}
+    run["sources"] = sorted(merged.values(), key=lambda s: s["number"])
+    run["units"][index] = run["units"][index] | {"source_ids": ids}
+    run["blockedUnits"][unit_id(run, index)]["updated"] = True
+
+
+def park(run):
+    index = len(run["steps"])
+    require(unit_id(run, index) in run["blockedUnits"])
+    run.setdefault("parked", []).append(run["units"].pop(index))
+    run["unitIds"].append(run["unitIds"].pop(index))
+    run["keys"] = list(range(len(run["units"])))
+    if len(run["units"]) == index:
+        run.pop("awaitLesson")
+        run["finished"] = True
+
+
 def change(run, cmd, previous, ask):
     action, text = cmd.action, cmd.text
     require(not run["paused"] and not run["finished"] and not cmd.choice)
+    if run.get("awaitLesson"):
+        if action == "parkUnit":
+            park(run)
+        else:
+            require(action == "loadUnit", "请先处理待备课目标。")
+            teach(run, previous, ask)
+        return
     if action == "plan":
         require(not run["steps"] and not run["units"])
         data = dict(objective="做一次可验证的练习", level="初学", scope="所选片段", sources=run["sources"])

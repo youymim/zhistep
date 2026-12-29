@@ -101,7 +101,7 @@ def base_points(cart=False):
 def topic(run, index):
     if run["course"] != "material":
         return run["keys"][index]
-    if not run["units"]:
+    if not study.catalog(run):
         return "prepare-" + run["id"]
     return study.unit_id(run, index)
 
@@ -116,7 +116,8 @@ def material_points(points, run):
             stop=unit["task"] if unit else "选定一个目标", kind="新课",
             low=3 if unit else 1, high=6 if unit else 2, base="A", basis="所选资料的可观察目标",
             origin="模型建议" if run["provider"] == "deepseek" and unit else "资料选段",
-            requires=unit["requires"] if unit else [], deps=[], unit=i, owner=run["id"]))
+            requires=unit["requires"] if unit else [], deps=[], unit=i, owner=run["id"],
+            issue=run.get("blockedUnits", {}).get(key)))
 
 
 def collect(runs, data, today):
@@ -139,15 +140,15 @@ def collect(runs, data, today):
                     p["delayed"] = delayed(step, runs)
                     p["when"] = when
                     p["evidenceRun"] = run["id"]
-                    if run["course"] == "material":
+                    if run["course"] == "material" and not p.get("issue"):
                         # A newer unstarted plan must not erase the prior task used for review.
                         p.update(owner=run["id"], unit=i, title=run["units"][i]["goal"])
         if not run["finished"]:
-            i = max(0, len(run["steps"]) - 1)
+            i = len(run["steps"]) if run.get("awaitLesson") else max(0, len(run["steps"]) - 1)
             current = points[topic(run, i)]
             if "resume" not in current:
                 current["resume"] = run["id"]
-                current["closing"] = bool(run["steps"] and run["steps"][-1]["state"]
+                current["closing"] = bool(not run.get("awaitLesson") and run["steps"] and run["steps"][-1]["state"]
                                           in ("shown", "passed", "void", "skipped"))
     for k, tally in counts.items():
         if tally and tally.most_common(1)[0][1] >= 2 and points[k].get("label") != "本次独立完成":
@@ -212,14 +213,17 @@ def tasks_for(points, runs, today):
         members = [points[k] for k in keys if not points[k]["skip"]]
         if not members:
             members = [points[root]]
-        p = min(members, key=lambda x: (x.get("resume") != active if active else False,
-                                       "SABC".index(x["level"]), x["high"]))
+        # A shared slot must open the same member whose date and excerpt are shown.
+        eligible = [x for x in members if x.get("resume") or (not x.get("issue") and x["level"] != "C")]
+        p = min(eligible or members, key=lambda x: (
+            bool(active and x.get("resume") != active), not bool(x.get("resume")),
+            x["nextReview"] or "9999-12-31", x["done"], "SABC".index(x["level"]), x["high"]))
         current = bool(active and p.get("resume") == active)
         deps = sorted({aliases.get(d, d) for x in members for d in x["deps"] if aliases.get(d, d) != root})
         if any(x["id"] in x["deps"] for x in members):
             deps.append(root)
         kind, stop, why, minutes = p["kind"], p["stop"], p["reason"], p["estimated"]
-        due = min((x["nextReview"] for x in members if x["nextReview"]), default="")
+        due = p["nextReview"]
         done = p["done"] and not due
         if p["id"] == "review" and not due and not done:
             previous = points["repair"]
@@ -252,6 +256,7 @@ def tasks_for(points, runs, today):
                 continue
         yield dict(id=root, point=p["id"], course=p["course"], title=p["title"], stop=stop,
                    minutes=minutes, kind=kind, due=due, done=done, level=p["level"], deps=deps,
+                   blocked="资料待补，请到课程重点核对选段" if p.get("issue") and not p.get("resume") else "",
                    current=current, weak=p["weak"], skip=p["skip"], relevant=p["relevant"], why=why)
 
 
@@ -410,7 +415,7 @@ def log_time(db, cmd, run=None):
     if run:
         if run["paused"]:
             return
-        require(0 <= cmd.last < max(len(run["steps"]), 1))
+        require(0 <= cmd.last < max(len(run["steps"]) + int(bool(run.get("awaitLesson"))), 1))
         key = topic(run, cmd.last)
     else:
         _, data = read(db)

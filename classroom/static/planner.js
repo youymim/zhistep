@@ -81,16 +81,17 @@ function inventory(plan) {
     ${[...courses].map(([course, items]) =>
       `<h3 class="chapter">${e(course)}</h3>${items.map(p => `<details class="topic" data-point="${p.id}">
         <summary>${badge(p.level)} <strong>${e(p.title)}</strong>
-        <small>${p.locked ? "已锁定 · " : ""}${p.mark ? "已自记 · " : ""}${p.skip ? "已跳过" : p.nextReview ? "复测 " + p.nextReview : p.done ? "本轮完成" : p.level === "C" ? "暂不安排" : p.estimated + " 分钟"}</small></summary>
+        <small>${p.locked ? "已锁定 · " : ""}${p.mark ? "已自记 · " : ""}${p.issue ? "资料待补" : p.skip ? "已跳过" : p.nextReview ? "复测 " + p.nextReview : p.done ? "本轮完成" : p.level === "C" ? "暂不安排" : p.estimated + " 分钟"}</small></summary>
         <p>${e(p.stop)} · ${e(p.depth)}</p>
         <p>${e(p.origin)} · ${e(p.location || "自定位置")} · ${p.low}–${p.high} 分钟<br>
         ${e(p.reason)}${p.tentative ? "（暂定）" : ""}${p.quote ? `<br>岗位样本 ${p.quote.sample} 原文「${e(p.quote.quote)}」` : ""}
         <br>前置　${e([...p.deps.map(k => point(plan,k)?.title || "已移除"), ...(p.requires || [])].join("、") || "无")}
+        ${p.issue ? `<br>需补充　${e(p.issue.need)}` : ""}
         <br>证据　${e(p.label)}${p.mark ? " · " + p.mark + " 自记完成" : ""}
         ${p.related.map(k => `<br>关联　${e(label(point(plan,k)))} · ${e(point(plan,k).location)}`).join("")}</p>
         <div class="actions">${b("editPoint", "调整重点", "outline", "", p.id)}
         ${p.launch && !p.resume ? b("testPoint","我会了，先测我","outline","",p.id) : ""}
-        ${b("learnPoint", p.resume ? "回到课堂" : p.owner && p.evidenceRun ? "变式复测" : "单独补学", "link", "", p.id)}
+        ${b("learnPoint", p.resume ? "回到课堂" : p.issue ? "补充资料" : p.owner && p.evidenceRun ? "变式复测" : "单独补学", "link", "", p.id)}
         ${p.evidenceRun ? b("historyPoint", "查看证据", "link", "", p.evidenceRun) : ""}
         ${p.mark ? b("unmark","撤销自记","link","",p.id) : ""}
         ${p.id.startsWith("own-") ? b("removePoint","移除","danger","",p.id) : ""}</div></details>`).join("")}`).join("")}</section>`;

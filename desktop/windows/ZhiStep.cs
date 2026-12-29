@@ -13,7 +13,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("知阶")]
 [assembly: AssemblyProduct("知阶 ZhiStep")]
-[assembly: AssemblyVersion("0.8.0.0")]
+[assembly: AssemblyVersion("0.9.0.0")]
 
 internal sealed class ClassroomWindow : Form
 {
