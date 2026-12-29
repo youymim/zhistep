@@ -91,6 +91,55 @@ class Study(unittest.TestCase):
         self.assertTrue(self.view()["evidence"][0]["events"][-1]["assisted"])
         self.assertEqual(len(self.view()["usage"]["calls"]), 4)
 
+    def test_mixed_material_exercises_and_appeal(self):
+        sid = self.send("import", text=A+"\n\n每集满 9 枚印章，可兑换 1 张书签。")["id"]
+        self.uid = self.send("study", target=sid, first=1, last=2, choice="offline")["id"]
+        self.do("plan")
+        self.assertEqual([u["source_ids"] for u in self.view()["units"]], [["P1"],["P2"]])
+        self.do("teach", order=[1,0], goals=["判断数量","读代码"])
+        self.assertIn("31 枚",self.view()["task"]["exercise"])
+        self.assertNotIn("print", str(self.view()))
+        self.do("question", text="换个例子")
+        self.assertIn("饼干",self.view()["evidence"][0]["events"][-1]["text"])
+        self.do("draft",text="3枚")
+        self.assertRaises(Invalid,self.do,"submit",text="3枚")
+        self.assertEqual(self.view()["draft"],"3枚")
+        self.do("submit",text="4张")
+        self.do("retry")
+        self.do("submit",text="3 张")
+        self.assertIn("模拟订正",self.view()["evidence"][0]["tags"])
+        self.do("appeal")
+        self.do("recheck")
+        self.assertEqual(self.view()["state"],"pending")
+        self.do("retain")
+        self.do("next")
+        self.assertIn("print",self.view()["task"]["exercise"])
+        self.do("submit",text="30")
+        self.do("next")
+        self.assertTrue(self.view()["finished"])
+        self.assertFalse(server.planner_view()["recap"]["independent"])
+
+    def test_non_code_review_uses_different_observations(self):
+        sid = self.send("import",text="每集满7枚印章可兑换一张书签。")["id"]
+        self.uid = self.send("study",target=sid,choice="offline")["id"]
+        self.do("plan")
+        for i, (fragment, answer) in enumerate([("最多", "5张"), ("还要至少","4枚"), ("兑换前","36枚")]):
+            if i:
+                self.uid = self.send("revisit",target=self.uid,first=0)["id"]
+            self.do("teach",order=[0],goals=["按规则兑换"],diagnose=True)
+            self.assertTrue(self.view()["blind"])
+            self.assertIn(fragment,self.view()["task"]["exercise"])
+            self.assertFalse(self.view()["seen"])
+            self.do("submit",text=answer)
+            self.assertEqual(self.view()["state"],"passed")
+            self.do("next")
+
+    def test_non_code_rejects_partial_or_ambiguous_rules(self):
+        for text in ("每集满0枚印章可兑换一张书签。","每集满8枚印章可兑换一张书签。仅限周末。"):
+            sid = self.send("import", text=text)["id"]
+            self.uid = self.send("study", target=sid, choice="offline")["id"]
+            self.assertRaises(Invalid,self.do,"plan")
+
     def test_cpp_bad_reason(self):
         run = start("cpp", [])
         transition(run, "submit", "8，因为 cout 算出来的")

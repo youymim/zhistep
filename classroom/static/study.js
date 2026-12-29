@@ -1,7 +1,7 @@
 import { $, button, modal, escape, icon } from "./ui.js";
 
 export function settings(configured) {
-  modal("模型与预算", `<p>默认离线。示例课仅匹配预置案例，资料课可按规则核对整数输出。无需密钥。</p>
+  modal("模型与预算", `<p>默认离线。示例课仅匹配预置案例，资料课可练整数更新或印章兑换。无需密钥。</p>
     <h3>DeepSeek · deepseek-flash</h3>
     <p>${configured ? "检测到服务器配置。每次发送前仍需确认。" : "尚未配置。在 Windows 用户环境变量设置 AI_PROVIDER 为 deepseek、DEEPSEEK_API_KEY 为你的密钥，然后重启知阶。请勿把密钥粘贴到资料或课堂。"} </p>
     <p>在资料预览中选择 DeepSeek 并设置本课预算和请求上限。每次最多输出 1800 tokens。按高峰未命中费率估算，实际以供应商账单为准。连接测试只读取模型列表。</p>
@@ -12,7 +12,7 @@ export function setup(source, configured) {
   const first = Number($("#first").value), last = Number($("#last").value);
   modal("用选段上课", `<p>第 ${first}–${last} 段 · v${source.version}。先在本机保存选段快照，之后可调整学习目标。</p>
     <h3>离线规则练习</h3>
-    <p>每段一份 Python 整数更新代码。只检查输出，最多三题，记为模拟练习。</p>
+    <p>每段一份 Python 整数更新代码或一条印章兑换规则。按原文顺序取前 3 个可识别段落。按题目核对数量，记为模拟练习。</p>
     ${button("offline", "离线备课", "primary", "book")}
     <h3>DeepSeek 课堂</h3>
     ${configured ? `<p>可针对其他材料生成题目并核对自由回答。联网可能收费，每次发送前确认。</p>

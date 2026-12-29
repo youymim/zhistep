@@ -426,6 +426,16 @@ async function act(action, value) {
       await flush();
       return go(action, { target: run.id, revision: run.revision,
         text: $("#question").value || (action === "question" && run.provider === "offline" ? "换个例子" : "") });
+    case "fillExample": {
+      const field = $("#material");
+      const example = value === "stamps" ? "每集满 8 枚印章可兑换一张书签。" : "stock = 24\nstock -= 7\nstock += 2\nprint(stock)";
+      if (field.value.length + example.length + 2 > field.maxLength) return alertUser("资料过长，请分段导入。");
+      const original = originalFile ?? field.value;
+      originalFile = original ? original + "\n\n" + example : example;
+      field.value = originalFile;
+      field.focus();
+      return;
+    }
     case "import":
       return go("import", {
         text: originalFile ?? $("#material").value,

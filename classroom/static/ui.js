@@ -90,11 +90,13 @@ export function library(sources) {
   return `<div class="narrow"><a class="back" href="#home">${icon("back")}首页</a><h1>导入一段资料</h1>
  <p>先在本机分段预览，再选择离线练习或 DeepSeek。导入不会外发。</p>
  <details class="saved"><summary>试试离线规则练习</summary>
- <p>将以下代码粘贴到原文。每段支持一个变量、1–6 次整数加减更新和一次打印。不会执行代码。</p>
+ <p>可填入下方任一示例。两段之间留一空行，也能混合练习。每段代码支持一个变量、1–6 次整数加减更新和一次打印。不会执行代码。</p>
  <pre>stock = 24
 stock -= 7
 stock += 2
-print(stock)</pre></details>
+print(stock)</pre>${button("fillExample","填入整数更新示例","outline","","code")}
+ <p>或练习整组和余数。按下方句式改写，印章数量可填 2–9999 之间的整数。</p>
+ <pre>每集满 8 枚印章可兑换一张书签。</pre>${button("fillExample","填入印章兑换示例","outline","","stamps")}</details>
  <section class="card stack">
  <label>资料名称<input type="text" maxlength="100" placeholder="未命名资料" id="filename"></label>
  <label>原文<textarea id="material" rows="8" maxlength="200000" placeholder="在此粘贴文本或 Markdown，最多 20 万字"></textarea></label>

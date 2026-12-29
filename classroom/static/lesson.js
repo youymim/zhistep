@@ -59,7 +59,7 @@ export function progress(r) {
           `<details class="saved"><summary>${i + 1}. ${escape(row.title)}<small>${row.tags.join(" · ")}</small></summary>${row.events.map((e) => record(e)).join("") || "还没有作答。"}</details>`,
       )
       .join("") +
-    usage(r) + `<p>模拟作答不算独立证据。待复习的题目可从示例课重新练习。</p>${button("exportPreview", "预览脱敏记录", "outline", "file")}${r.evidence.at(-1)?.events.some(e => e.verdict) ? button("reviewPack", "本题复核包", "outline") : ""}`
+    usage(r) + `<p>模拟作答不算独立证据。可在学习计划中查看复测安排。</p>${button("exportPreview", "预览脱敏记录", "outline", "file")}${r.evidence.at(-1)?.events.some(e => e.verdict) ? button("reviewPack", "本题复核包", "outline") : ""}`
   );
 }
 export function simulate(r) {
@@ -97,11 +97,25 @@ function renderControls(r) {
  <textarea id="draft" rows="3" maxlength="4000" placeholder="按题目要求作答…">${escape(r.draft)}</textarea>
  <div class="line submitrow"><small>${r.provider === "deepseek" ? "提交前将确认外发" : r.provider ? "仅核对整数" : "仅匹配预置回答"}</small><div class="actions">${r.provider || r.blind ? "" : b("simulateMenu", "模拟作答", "outline")}${b("submit", "提交回答", "primary")}</div></div>${help}`;
 }
+function nextStep(r) {
+  const unverified = r.evidence.filter(row => !row.tags.includes("本次独立完成"));
+  const target = unverified[0] || r.evidence.at(-1);
+  if (!target) return "";
+  const summary = unverified.length
+    ? "尚未验证独立完成的目标 · " + unverified.map(row => escape(row.title)).join("、")
+    : "本课各题已有独立作答，长期保持情况仍需跨日检验。";
+  const action = target.review ? "核对原题与出处，再尝试变式" :
+    target.tags.some(tag => tag.startsWith("模拟")) ? "遮住原答，尝试用自己的话解释判断过程" :
+      unverified.length ? "暂时收起提示，独立尝试一题" : "隔天换一个场景再试";
+  return `<h3>下次起点</h3><p>${summary}</p><p>从「${escape(target.title)}」开始，${action}。</p>
+    <div class="actions">${button("calendar","查看学习计划","primary")}${button("home","返回首页","outline")}</div>`;
+}
+
 export function lesson(r) {
   if (r.paused || r.finished)
     return `<div class="narrow"><a class="back" href="#home">${icon("back")}首页</a><section class="card"><h1>${r.paused ? "已暂停" : "本课小结"}</h1><h2>${escape(r.name)}</h2>
  ${r.paused ? button("resume", "恢复学习", "primary", "arrow") : ""}${progress(r)}
- ${r.finished ? `<p>下一步，${r.evidence.some((e) => e.review) ? "先回看待复习题的例解，再试一次。" : r.course === "python" ? "隔天试试「函数中的共享列表」，检验能否独立迁移。" : "换个情境，试试另一节课。"}</p>${button("home", "返回首页", "primary")}` : ""}</section></div>`;
+ ${r.finished ? nextStep(r) : ""}</section></div>`;
   if (r.state === "planning") return planning(r);
   const events = r.evidence.at(-1).events;
   const eligible = events.findLast((e) => e.verdict);
@@ -109,7 +123,7 @@ export function lesson(r) {
  <section class="card">
  <div class="line"><span class="goal">${icon("book")}${escape(r.goal)}</span>${r.blind ? "" : button("sources", "出处", "link")}</div>
  <h1>${escape(r.title)}</h1>${r.seen ? "<small>已见题型与原题相同，仅作重复练习。</small>" : ""}<p class="intro quoted">${escape(r.task.explanation).replace(/(x = \[5\]|y = x|append|y = \[7\]|copy\(\))/g, "<code>$1</code>")}</p>
- ${r.provider ? `<small>3–6 分钟 · 代码仅静态分析 · 完成本题即可暂停</small>` + materialExercise(r.task.exercise) : codeblock(r.task.exercise)}
+ ${r.provider ? `<small>3–6 分钟 · 完成本题即可暂停</small>` + materialExercise(r.task.exercise) : codeblock(r.task.exercise)}
  <div aria-live="polite">${events.map((e) => record(e, eligible === e && !["void", "pending", "skipped"].includes(r.state))).join("")}</div>
  ${renderControls(r)}</section>
  ${["open", "feedback"].includes(r.state) ? events.map((e, i) => e.kind === "稍后再看" ? button("revisit", "继续追问 · " + e.text, "row", "chat", i) : "").join("") : ""}
