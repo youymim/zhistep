@@ -69,3 +69,71 @@ class PDFTests(unittest.TestCase):
         self.send("deleteSource",target=sid)
         with closing(server.connect()) as db:
             self.assertFalse(db.execute("SELECT * FROM source_hits").fetchall())
+
+
+class BatchTests(unittest.TestCase):
+    def request(self, op, **kwargs):
+        return server.pdf(server.PDFRequest(op=op, **kwargs))
+
+    def append(self, raw, **kwargs):
+        result = self.request("append", content=b64encode(raw).decode(), **kwargs)
+        if "upload" not in kwargs:
+            self.addCleanup(self.request, "close", upload=result["upload"])
+        return result
+
+    def test_seekable_chunked_pdf_with_desktop_protocol(self):
+        from classroom import desktop
+
+        raw = synthetic_pdf()
+        part = self.append(raw[:128])
+        self.assertEqual(part["offset"], 128)
+        self.assertRaises(Invalid, self.append, raw[128:], upload=part["upload"], offset=12)
+        end = self.append(raw[128:], **part)
+        self.assertEqual(end["offset"], len(raw))
+        request = dict(op="read", upload=end["upload"])
+        preview = desktop.dispatch("pdf", request | dict(first=3, count=1))
+        self.assertEqual(preview["total"], 3)
+        self.assertEqual(preview["pages"][0]["text"], "End of chapter")
+        self.assertEqual([p["number"] for p in desktop.dispatch("pdf", request)["pages"]], [1, 2, 3])
+        self.assertRaises(Invalid, self.request, **request, first=4)
+        self.assertRaises(Invalid, self.append, b"more", **end)
+        self.request("close", upload=end["upload"])
+        self.assertRaises(Invalid, self.request, **request)
+
+    def test_bounded_local_uploads(self):
+        from classroom import pdf_uploads
+
+        for raw in (b"bad", b"", b"%PDF-" + b"x" * pdf_uploads.CHUNK):
+            self.assertRaises(Invalid, self.append, raw)
+        part = self.append(synthetic_pdf())
+        self.assertRaises(Invalid, self.request, "append", content="!invalid")
+        self.assertRaises(Invalid, self.append, b"extra", upload=part["upload"], offset=pdf_uploads.MAX_BYTES)
+        self.assertRaises(Invalid, self.request, "read", upload=uuid4())
+        self.assertRaises(ValueError, self.request, "read", count=101)
+        self.assertRaises(ValueError, self.request, "read", first=0)
+        self.assertRaises(ValueError, self.request, "read", upload="file.pdf")
+        self.append(synthetic_pdf())
+        self.assertRaises(Invalid, self.append, synthetic_pdf())
+
+    def test_idle_file_closed_and_unavailable(self):
+        from classroom import pdf_uploads
+
+        key = self.append(synthetic_pdf())["upload"]
+        with patch.object(pdf_uploads, "IDLE_SECONDS", 0):
+            pdf_uploads._expire()
+        self.assertRaises(Invalid, self.request, "read", upload=key)
+
+    def test_late_pdf_page_keeps_its_real_number(self):
+        _, spans = assemble([Page(number=502, text="第 502 页\n\n另一个段落")])
+        self.assertEqual([s["page"] for s in spans], [502, 502])
+
+    def test_split_dense_text_keeps_offsets_and_fenced_code(self):
+        from classroom.materials import split_source
+
+        text = "测试" * 1500 + "。" + "🌱" * 5000 + "\r\n" + "字" * 1500
+        spans = split_source(text)
+        self.assertEqual(spans[0]["end"], 3001)
+        self.assertTrue(all(0 < s["end"] - s["start"] <= 4000 for s in spans))
+        self.assertEqual("".join(text[s["start"]:s["end"]] for s in spans), text)
+        code = "```txt\n" + text + "\n```"
+        self.assertEqual(split_source(code), [dict(start=0, end=len(code), number=1, kind="code")])

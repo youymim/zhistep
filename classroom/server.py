@@ -2,7 +2,6 @@
 
 import json
 import mimetypes
-import os
 import sqlite3
 from contextlib import closing
 from datetime import datetime
@@ -10,20 +9,23 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import generation, planning, pricing, providers, reflection, study
+from .credentials import DATABASE
 from .engine import Invalid, present, public, require, start, transition
 from .lessons import CATALOG
-from .materials import Page, assemble, preview_pdf, search, split_source
+from .materials import Page, assemble, search, split_source
+from .pdf_uploads import PDFRequest, handle_pdf
 
 # Windows file associations may label .js as text/plain, which blocks ES modules.
 mimetypes.add_type("text/javascript", ".js")
 STATIC = Path(__file__).parent / "static"
-DB = Path(os.getenv("ZHISTEP_DB", STATIC.parents[1] / "data" / "classroom.sqlite3"))
+DB = DATABASE
 app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -68,6 +70,18 @@ async def db_error(request, exc):
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+@app.post("/api/model")
+async def model_settings(request: Request):
+    # Keep credentials out of validation errors, command history and the study database.
+    if len(await request.body()) > 4096:
+        return error("模型设置过长。", 413)
+    try:
+        data = await request.json()
+    except (ValueError, RecursionError):
+        return error("模型设置格式无效。", 400)
+    return await run_in_threadpool(providers.change_model, data, DB.parent)
 
 
 def connect():
@@ -115,6 +129,17 @@ def get_source(db, target):
     )
 
 
+def bookmarks(runs):
+    """Each material version has its own place, including an unfinished lesson."""
+    result = {}
+    for r in runs:
+        guide = r.get("guide")
+        if guide and r["sourceId"] not in result:
+            result[r["sourceId"]] = dict(name=r["name"], sourceId=r["sourceId"], guide=guide,
+                                          resume=None if r["finished"] else r["id"])
+    return result
+
+
 @app.get("/api/home")
 def home():
     with closing(connect()) as db:
@@ -149,7 +174,10 @@ def home():
         ]
         plan = planning.view(db, previous)
         today = plan["days"][0]
-        return dict(courses=courses, runs=runs, sources=sources, configured=providers.configured(), prices=pricing.rates(DB.parent),
+        continuation = next((m for m in bookmarks(previous).values()
+                             if not m["resume"] and m["guide"]["more"]), None)
+        return dict(courses=courses, runs=runs, sources=sources, continuation=continuation,
+                    **providers.model_status(DB.parent), prices=pricing.rates(DB.parent),
                     today=today, custom=plan["custom"], planRevision=plan["revision"])
 
 
@@ -171,7 +199,8 @@ def classroom(target: UUID):
         data = public(run, history(db))
         _, preferences = planning.read(db)
         days, times, _ = planning.periods(db, preferences, datetime.now().date().isoformat())
-        data["remaining"] = max(0, days[0]["capacity"] * 60 - times["active"])
+        capacity = days[0]["capacity"]
+        data["remaining"] = None if capacity is None else max(0, capacity * 60 - times["active"])
         if run["course"] == "material":
             data["usage"] = generation.usage(db, run)
         return data
@@ -180,17 +209,12 @@ def classroom(target: UUID):
 @app.get("/api/source/{target}")
 def material(target: UUID):
     with closing(connect()) as db:
-        return get_source(db, str(target))
-
-
-class PDFRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    content: str = Field(max_length=11_184_812)
+        return get_source(db, str(target)) | {"bookmark": bookmarks(history(db)).get(str(target))}
 
 
 @app.post("/api/pdf")
 def pdf(payload: PDFRequest):
-    return preview_pdf(payload.content)
+    return handle_pdf(payload)
 
 
 class Command(BaseModel):
@@ -204,6 +228,7 @@ class Command(BaseModel):
     first: int = 1
     last: int = 1
     diagnose: bool = Field(default=False, strict=True)
+    guided: bool = Field(default=False, strict=True)
     retest: bool = Field(default=False, strict=True)
     consent: bool = Field(default=False, strict=True)
     budget: int = Field(default=0, ge=0, le=100)
@@ -271,7 +296,7 @@ def act(cmd: Command):
         return backup(cmd)
     if cmd.action == "probe":
         require(cmd.consent and cmd.target is None, "请先确认连接测试。")
-        providers.DeepSeekProvider().probe()
+        providers.DeepSeekProvider(directory=DB.parent).probe()
         return {"connected": True}
     with closing(connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -286,6 +311,11 @@ def act(cmd: Command):
             key = planning.update(db, history(db), cmd, get_source)
             db.execute("INSERT INTO requests VALUES(?,?)", (str(cmd.token), key))
             return {"id": key}
+        if cmd.action == "previewLesson":
+            source = get_source(db, str(cmd.target))
+            guide = study.section(source, cmd.first, cmd.last)
+            return dict(guide=guide, name=source["name"], sourceId=source["id"],
+                        sources=study.excerpts(source, cmd.model_copy(update={"last": guide["last"]})))
         if cmd.action == "search":
             item = get_source(db, str(cmd.target))
             hits = search(item, cmd.text, cmd.first, cmd.last)
@@ -332,9 +362,9 @@ def act(cmd: Command):
                     require(run["course"] == "material")
                     run["revision"] += 1
                 elif run["course"] == "material" and cmd.action not in ("delete", "pause", "resume"):
-                    previous = history(db) if cmd.action in ("teach", "next", "loadUnit") else ()
+                    previous = history(db) if cmd.action in ("teach", "beginGuided", "next", "loadUnit") else ()
                     db.commit()
-                    study.change(run, cmd, previous, generation.Generation(db, run, cmd))
+                    study.change(run, cmd, previous, generation.Generation(db, run, cmd, DB.parent))
                     db.execute("BEGIN IMMEDIATE")
                     generation.check_revision(db, run)
                     run["revision"] += 1
@@ -352,6 +382,9 @@ def act(cmd: Command):
             if cmd.action == "delete":
                 delete_run(db, target)
                 planning.cleanup(db, history(db))
+            elif cmd.action == "annotate":
+                # Editing an old mistake must not rewind the most recent lesson or bookmark.
+                db.execute("UPDATE runs SET data=? WHERE id=?", (dump(run), target))
             else:
                 planning.observe(db, run, cmd)
                 db.execute(

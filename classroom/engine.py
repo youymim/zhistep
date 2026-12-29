@@ -149,6 +149,13 @@ def evidence(run, previous=()):
 
 def public(run, previous=()):
     base = {k: run[k] for k in ("id", "course", "name", "revision", "paused", "finished", "duration")}
+    if run.get("guide"):
+        base.update(guide=run["guide"], sourceId=run["sourceId"])
+    if run.get("provider") == "deepseek" and not run.get("prior") and not run.get("mode"):
+        base["outline"] = [
+            {k: u[k] for k in ("goal", "source_ids", "priority", "reason")}
+            for u in run["units"] + run.get("parked", []) if "priority" in u
+        ]
     blockers = run.get("blockedUnits", {})
     base["held"] = [unit["goal"] for key, unit in zip(run.get("unitIds", [])[len(run.get("units", [])):],
                                                        run.get("parked", [])) if key in blockers]
@@ -163,17 +170,20 @@ def public(run, previous=()):
                            evidence=evidence(run, previous))
     if run["finished"] and not run["steps"]:
         return base | dict(provider=run["provider"], number=0, total=0,
-                           state="finished", title="待补资料", evidence=[])
+                           state="finished", title="待补资料" if base["held"] else "背景材料", evidence=[])
     if not run["steps"]:
         review = bool(run.get("prior"))
-        return {k: run[k] for k in ("id", "course", "name", "revision", "paused", "finished",
-                                    "duration", "units", "provider")} | dict(
+        return base | dict(units=run["units"], provider=run["provider"],
             reviewReady=review, sources=[] if review else run["sources"],
             number=0, total=len(run["units"]), state="planning",
             title="准备变式复测" if review else "准备小节", evidence=[])
     step = run["steps"][-1]
     lesson = step["lesson"]
     hidden = blind(step)
+    if base.get("outline") and not hidden:
+        unit = run["units"][len(run["steps"]) - 1]
+        if "priority" in unit:
+            base["emphasis"] = dict(priority=unit["priority"], reason=unit["reason"])
     return base | dict(
         provider=run.get("provider"),
         number=len(run["steps"]),

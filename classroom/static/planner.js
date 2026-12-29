@@ -18,19 +18,25 @@ const label = p => p.course + " · " + p.title;
 export function todayCard(data) {
   const day = data.today, task = day.tasks[0];
   const current = data.runs.find(r => !r.finished);
-  const paused = current && task?.current && current.paused;
-  const left = Math.max(0, day.capacity - day.spent);
+  const flexible = day.capacity == null;
+  const left = flexible ? null : Math.max(0, day.capacity - day.spent);
+  const resume = current && (!task || task.current);
+  const title = task?.title || current?.title || current?.name || "暂时没有待办";
+  const tag = flexible
+    ? `<span class="kicker">${icon("book")}自由学习 · ${resume ? "接着上次学" : "随时可以暂停"}</span>`
+    : `<span class="kicker">${icon("clock")}${left ? "今天还可用 " + left + " 分钟" : "今天不再排课，仍可学习"}</span>
+      ${b("quickTime", "调整时间", "link")}`;
   return `<section class="hero"><div class="hero-copy daily">
-    <div class="actions"><span class="kicker">${icon("clock")}今天还可用 ${left} 分钟</span>
-      ${b("quickTime", "调整时间", "link")}</div>
-    <h2>${e(task?.title || (left ? "今天可以停在这里" : "今天的时间已用完"))}</h2>
-    ${task ? `<div class="meta">${badge(task.level)} ${e(task.course)} · ${task.kind} · 约 ${task.minutes} 分钟</div>
-      <p class="step">${paused ? "已暂停 · " : ""}${e(task.why)}。<br>${e(task.stop)}，就可以停下。</p>`
-      : `<p class="step">${current ? "已为你保留课堂和草稿，随时可以回来。" : "没有合适的待办。可调整时间，或在计划里加入下一门课。"}</p>`}
-    <div class="actions">${task ? b("continue", "继续学习", "primary continue", "arrow") : ""}
+    <div class="actions">${tag}</div>
+    <h2>${e(title)}</h2>
+    ${task ? `<div class="meta">${badge(task.level)} ${e(task.course)} · ${task.kind}${flexible || task.checkpoint ? "" : " · 约 " + task.minutes + " 分钟"}</div>` : ""}
+    ${resume ? `<p class="step">${current.paused ? "已暂停，" : ""}课堂进度和草稿已保存，随时可以继续。</p>`
+      : task ? `<p class="step">${e(task.why)}。<br>${e(task.stop)}</p>`
+      : `<p class="step">可以导入新资料，或在课程重点中选择想学的内容。</p>`}
+    <div class="actions">${task || current ? b("continue", "继续学习", "primary continue", "arrow") : ""}
     ${task?.kind === "复测" ? b("deferReview","推迟到明天","link","",task.point) : ""}
-    ${b("calendar", "学习计划", task ? "outline" : "primary", "list")}
-    ${current && !task?.current ? b("open", "回到上次课堂", "link", "", current.id) : ""}</div>
+    ${b("calendar", "学习计划", task || current ? "outline" : "primary", "list")}
+    ${current && !resume ? b("open", "回到上次课堂", "link", "", current.id) : ""}</div>
     </div></section>`;
 }
 
@@ -41,10 +47,9 @@ export function quickTime(data) {
     <div class="actions">${b("saveToday", "更新今天", "primary")}</div>`);
 }
 
-function agenda(plan, index) {
-  const day = plan.days[index], times = plan.times;
-  return `<section class="card schedule">
-    <div class="line"><h2>未来七天</h2>${b("calendarTab", "调整可用时间", "link", "clock", "settings")}</div>
+function weekSummary(plan, index) {
+  const day = plan.days[index];
+  return `<div class="line"><h2>未来七天</h2>${b("calendarTab", "调整可用时间", "link", "clock", "settings")}</div>
     <p class="muted totals"><span>共 ${plan.capacity} 分钟</span><span>已用 ${plan.spent}</span><span>计划 ${plan.planned}</span><span>空余 ${plan.free}</span></p>
     <div class="week">${plan.days.map((d, i) =>
       `<button data-do="day" data-value="${i}" aria-pressed="${i === index}">
@@ -54,19 +59,30 @@ function agenda(plan, index) {
     <small>每日为计划 / 总分钟。今天已用时间单独扣除。</small>
     <p class="muted">${Object.entries(plan.totals).map(([k,v])=>k+" "+v+" 分钟").join(" · ")}</p>
     ${day.tasks.length && plan.deferred.length ? `<p class="shortest">最短路线 · 先用 ${day.tasks[0].minutes} 分钟完成「${e(day.tasks[0].title)}」的本次停点。</p>` : ""}
-    <div class="line"><h3>${day.day.slice(5)} · 计划 ${day.planned} 分钟</h3><small>余 ${day.free} 分钟</small></div>
+    <div class="line"><h3>${day.day.slice(5)} · 计划 ${day.planned} 分钟</h3><small>余 ${day.free} 分钟</small></div>`;
+}
+
+function agenda(plan, index) {
+  const day = plan.days[index], times = plan.times;
+  const flexible = plan.capacity == null;
+  const upcoming = flexible ? plan.days.slice(1).flatMap(d =>
+    d.tasks.filter(t => t.kind === "复测").map(t => `<p>${d.day} · ${e(label(t))}</p>`)) : [];
+  return `<section class="card schedule">
+    ${flexible ? `<h2>建议顺序</h2><p class="muted">从未完课堂和到期复测开始，按自己的节奏学。用时仅供参考。</p>`
+      : weekSummary(plan,index)}
     ${day.tasks.map((t,i) => `<article class="slot">
       <div>${badge(t.level)} <small>${e(t.course)} · ${t.kind} · ${t.minutes} 分钟</small>
       <h3>${e(t.title)}</h3><p>${e(t.why)}。${e(t.stop)}。</p></div>
       <div class="slotTools">${!index ? b("doTask", i ? "去学习" : "开始", i ? "outline" : "primary","",i) : ""}
       ${index || t.kind === "复测" ? b("editPoint",t.kind === "复测" ? "调整复测" : "调整","link","",t.point) : ""}</div></article>`).join("") ||
-      `<p>${day.capacity ? "没有能完整放入这段时间的任务，可在课程重点中添加短任务。" : "当天不安排任务。进度会保留。"}</p>`}
+      `<p>${day.capacity == null ? "暂时没有待办，可在课程重点中任选一项。" : "当天没有安排，仍可在课程重点中自由学习。"}</p>`}
+    ${upcoming.length ? `<details class="later"><summary>未来六天的复测 · ${upcoming.length}</summary>${upcoming.join("")}</details>` : ""}
     ${plan.deferred.length ? `<details class="later"><summary>${plan.deferred.length} 项推迟或未安排</summary>
       ${plan.deferred.map(d => `<p><b>${e(label(d))}</b><br>${e(d.reason)}</p>`).join("")}</details>` : ""}
     </section>
     <section class="card schedule"><div class="line"><h2>今天的记录</h2>${b("adjustTime","修正用时","link")}</div>
     <p>有效学习 ${minutes(times.active)} 分钟 · 暂停 ${minutes(times.paused)} 分钟 · 模型等待 ${minutes(times.wait)} 分钟</p>
-    <small>只扣有效时间，不足一分钟向上取整。按近期学习时长调整预估。</small></section>`;
+    <small>${flexible ? "记录仅用于回顾和预估，不会提醒你停课。" : "只扣有效时间，不足一分钟向上取整。按近期学习时长调整预估。"}</small></section>`;
 }
 
 function inventory(plan) {
@@ -100,9 +116,13 @@ function inventory(plan) {
 function settings(plan) {
   const prefs = plan.prefs;
   const modes = ["求职冲刺","标准学习","深入学习"];
-  return `<section class="card schedule" id="prefs"><h2>每周可用时间</h2>
-    <p>每周重复，0 表示休息。保存后按下方设置重算今天。</p>
-    <div class="budgets">${days.map((d,i) => `<label>周${d}${number("m"+i,prefs.minutes[i])}</label>`).join("")}</div>
+  return `<section class="card schedule" id="prefs"><h2>学习节奏</h2>
+    <div class="plannerForm">${check("scheduled",prefs.scheduled,"按每周可用时间排课")}</div>
+    <p>默认自由学习。启用排课后会根据空闲时间安排任务，到时提醒一次，你仍可继续。</p>
+    <div id="weekly" ${prefs.scheduled ? "" : "hidden"}>
+      <p>填写每天的分钟数，0 表示休息。保存后按每周设置重算今天。</p>
+      <div class="budgets">${days.map((d,i) => `<label>周${d}${number("m"+i,prefs.minutes[i])}</label>`).join("")}</div>
+    </div>
     <div class="pair"><label>学习模式${select("mode",modes.map(m=>[m,m]),prefs.mode)}</label>
     <label>求职日期（可选）${field("deadline",prefs.deadline,'type="date"')}</label></div>
     <label>目标岗位或技能${field("goal",prefs.goal,'maxlength="150" placeholder="未确定时优先共通能力"')}</label>
@@ -117,8 +137,8 @@ function settings(plan) {
 
 export function calendar(plan, tabName="agenda", index=0) {
   return `<div class="planning">${back()}<div class="line"><h1>学习计划</h1>${b("newPoint","添加任务","outline","pen")}</div>
-    <p class="muted">${e(plan.prefs.goal || "岗位未定，优先共通能力")} · ${plan.prefs.mode} · <span class="rangeLabel">${plan.prefs.deadline ? "截止 " + plan.prefs.deadline : "滚动七天"}</span></p>
-    <div class="tabs">${tab("agenda",tabName,"七日安排")}${tab("points",tabName,"课程重点")}${tab("settings",tabName,"时间与目标")}${tab("recap",tabName,"错题与周回顾")}</div>
+    <p class="muted">${e(plan.prefs.goal || "岗位未定，优先共通能力")} · ${plan.prefs.mode} · <span class="rangeLabel">${plan.capacity == null ? "自由学习" : plan.prefs.deadline ? "截止 " + plan.prefs.deadline : "滚动七天"}</span></p>
+    <div class="tabs">${tab("agenda",tabName,plan.capacity == null ? "学习顺序" : "七日安排")}${tab("points",tabName,"课程重点")}${tab("settings",tabName,"时间与目标")}${tab("recap",tabName,"错题与周回顾")}</div>
     ${tabName === "recap" ? reflection(plan.recap) : tabName === "settings" ? settings(plan) : tabName === "points" ? inventory(plan) : agenda(plan,index)}</div>`;
 }
 

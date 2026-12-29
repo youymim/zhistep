@@ -5,6 +5,7 @@ import json
 import os
 
 from . import computing, stamps
+from .credentials import DATABASE, key_store, valid_key
 from .engine import Invalid, require
 
 MODEL = "deepseek-flash"
@@ -19,10 +20,45 @@ class Reply:
     tokens: tuple[int, int] | None = None
 
 
-def configured():
+def _has_environment():
     return (os.getenv("AI_PROVIDER") == "deepseek"
             and os.getenv("DEEPSEEK_MODEL", MODEL) == MODEL
-            and bool(os.getenv("DEEPSEEK_API_KEY", "").strip()))
+            and valid_key(os.getenv("DEEPSEEK_API_KEY", "").strip()))
+
+
+def configured(directory=DATABASE.parent):
+    keys = key_store(directory)
+    with keys.lock:
+        return bool(keys.key) if keys.mode else _has_environment()
+
+
+def model_status(directory):
+    keys = key_store(directory)
+    with keys.lock:
+        environment = _has_environment()
+        return dict(configured=configured(directory), model=dict(
+            name=MODEL, mode=keys.mode or ("environment" if environment else "off"),
+            environment=environment, canRemember=keys.can_remember))
+
+
+def change_model(data, directory):
+    """A new key becomes active only after a successful, explicitly requested probe."""
+    require(isinstance(data, dict), "模型设置格式无效。")
+    keys = key_store(directory)
+    revision = keys.revision
+    if data == {"action": "disconnect"}:
+        keys.replace(revision)
+    else:
+        require(data.get("action") == "connect" and data.get("consent") is True
+                and not data.keys() - {"action", "key", "remember", "consent"},
+                "请先确认向 DeepSeek 查询模型列表。")
+        key, remember = data.get("key"), data.get("remember", False)
+        require(valid_key(key), "请粘贴完整的 DeepSeek API 密钥，勿包含空格或换行。")
+        require(type(remember) is bool and (not remember or keys.can_remember),
+                "此设备仅支持本次运行使用。")
+        DeepSeekProvider(directory=directory).probe(key)
+        keys.replace(revision, key, remember)
+    return model_status(directory)
 
 
 class TransportError(Invalid):
@@ -34,15 +70,20 @@ class TransportError(Invalid):
 class DeepSeekProvider:
     model = MODEL
 
-    def __init__(self, max_output=MAX_OUTPUT, timeout=TIMEOUT):
+    def __init__(self, max_output=MAX_OUTPUT, timeout=TIMEOUT, *, directory=DATABASE.parent):
+        self.directory = directory
         self.max_output = max_output
         self.timeout = timeout
 
-    def request(self, payload=None):
-        require(configured(), "请在系统环境变量中配置 DeepSeek，再重新启动知阶。")
+    def request(self, payload=None, *, candidate=None):
+        keys = key_store(self.directory)
+        with keys.lock:
+            if candidate is None and not configured(self.directory):
+                raise TransportError("unconfigured", "请先在「模型设置」接入 DeepSeek，再继续本课。")
+            key = candidate or keys.key or os.environ["DEEPSEEK_API_KEY"].strip()
         # A fixed HTTPS origin, no redirects, proxies, or logging of server bodies.
         conn = HTTPSConnection("api.deepseek.com", timeout=self.timeout)
-        headers = {"Authorization": "Bearer " + os.environ["DEEPSEEK_API_KEY"].strip(),
+        headers = {"Authorization": "Bearer " + key,
                    "Content-Type": "application/json"}
         try:
             if payload is None:
@@ -56,15 +97,17 @@ class DeepSeekProvider:
                 raise TransportError("balance", "供应商余额不足，已停止调用。")
             require(response.status == 200, f"模型服务异常（{response.status}），请稍后再试。")
             data = json.loads(response.read(1_000_000))
-            require(isinstance(data, dict), "模型响应异常，可能已产生费用。")
+            require(isinstance(data, dict), "无法读取模型列表。" if payload is None else "模型响应异常，可能已产生费用。")
             return data
         except (ValueError, OSError, HTTPException, RecursionError):
+            if payload is None:
+                raise TransportError("network", "无法读取模型列表，请检查网络后重试。") from None
             raise TransportError("network", "连接超时或响应异常，可能已产生费用，请核对用量后再试。") from None
         finally:
             conn.close()
 
-    def probe(self):
-        models = self.request().get("data")
+    def probe(self, candidate=None):
+        models = self.request(candidate=candidate).get("data")
         require(isinstance(models, list) and any(isinstance(m, dict) and m.get("id") == MODEL
                                                  for m in models), "连接成功，但模型不可用。")
 
@@ -95,7 +138,7 @@ class FakeProvider:
             for adapter in self.adapters:
                 unit = adapter.goal(source)
                 if unit:
-                    units.append(unit)
+                    units.append(unit | dict(priority="A", reason="离线规则练习，按典型任务练习一次。"))
                     break
             if len(units) == 3:
                 break

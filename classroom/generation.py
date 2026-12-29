@@ -41,10 +41,10 @@ def check_revision(db, run):
 
 
 class Generation:
-    def __init__(self, db, run, cmd):
+    def __init__(self, db, run, cmd, directory):
         self.db, self.run, self.cmd = db, run, cmd
         self.options = limits(run)
-        self.provider = (DeepSeekProvider(self.options["maxOutput"], self.options["timeout"])
+        self.provider = (DeepSeekProvider(self.options["maxOutput"], self.options["timeout"], directory=directory)
                          if run["provider"] == "deepseek" else FakeProvider())
         self.seq = 0
 
@@ -102,10 +102,15 @@ class Generation:
                     if action == "lesson":
                         return dict(blocked=result["blocked"], need=result["need"].strip()[:300])
                     raise Invalid("材料不足或有冲突。" + result["need"][:300])
-                if action == "plan" and any(len(u["goal"]) > 300 for u in result["units"]):
-                    raise ValueError("goal too long")
                 if action == "lesson":
                     private, public = result["private"], result["public"]
+                    if self.run["provider"] == "deepseek":
+                        if len(public["explanation"]) > 300:
+                            raise ValueError("explanation too long")
+                        if data["unit"].get("priority") == "B" and len(private["criteria"]) != 1:
+                            raise ValueError("too many checks for a brief concept")
+                        if public["exercise"][:160] in data["prior_tasks"]:
+                            raise ValueError("repeated exercise")
                     forbidden = [*private["hints"], private["trap"]]
                     if any(h in public["exercise"] + public["explanation"] for h in forbidden):
                         raise ValueError("hint copied")
@@ -122,6 +127,11 @@ class Generation:
                 ms = round((time.monotonic() - started) * 1000)
                 amount = estimate(self.options["prices"], *tokens) if tokens else None
                 with self.db:
-                    self.db.execute("""UPDATE calls SET status=?,ms=?,input=?,output=?,
-                        reserved=COALESCE(?,reserved) WHERE token=? AND seq=?""",
-                        (state, ms, *(tokens or (None, None)), amount, str(self.cmd.token), self.seq))
+                    key = (str(self.cmd.token), self.seq)
+                    if state == "unconfigured":
+                        # No connection was attempted. Leave both the count and budget intact.
+                        self.db.execute("DELETE FROM calls WHERE token=? AND seq=?", key)
+                    else:
+                        self.db.execute("""UPDATE calls SET status=?,ms=?,input=?,output=?,
+                            reserved=COALESCE(?,reserved) WHERE token=? AND seq=?""",
+                            (state, ms, *(tokens or (None, None)), amount, *key))

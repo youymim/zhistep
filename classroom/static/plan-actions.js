@@ -26,10 +26,15 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
       }
       app.innerHTML = focusCard(p,task,excerpt);
       focus = section;
-      clock.enter({choice:p.id}, Math.max(0, plan.days[0].capacity * 60 - plan.times.active));
+      const capacity = plan.days[0].capacity;
+      clock.enter({choice:p.id}, capacity == null ? null : Math.max(0, capacity * 60 - plan.times.active));
     } else {
       tab = section || "agenda";
       app.innerHTML = calendar(plan,tab);
+      if (tab === "settings") {
+        const schedule = $('#prefs [name="scheduled"]');
+        schedule.onchange = () => { $("#weekly").hidden = !schedule.checked; };
+      }
     }
   }
   async function save(action, choice="", body={}, section="agenda") {
@@ -80,8 +85,9 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
     },
     async continue(_, dashboard) {
       const t = dashboard.today.tasks[0];
-      if (t.checkpoint) return navigate("focus/" + t.point);
-      if (t.current) return open(dashboard.runs.find(r => !r.finished).id);
+      const current = dashboard.runs.find(r => !r.finished);
+      if (current && (!t || t.current)) return open(current.id);
+      if (!t) return navigate("planner");
       if (!dashboard.custom && t.point === "append" && t.kind === "新课")
         return execute(command("start",{choice:"python"}));
       plan = await api("planner");
@@ -131,12 +137,12 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
       create({course:source.name,chapter,source:source.id,first,last,kind:"阅读",
               title:chapter ? "解释" + chapter + "的用途" : "",stop:"说明用途并举一个例子"});
     },
-    savePoint: () => save("addPoint","", {...defaults,...values(".plannerForm")},"points"),
+    savePoint: () => save("addPoint","", {...defaults,...values("dialog .plannerForm")},"points"),
     removePoint: id => confirm("移除这个自定目标？已保存的课堂不受影响。") &&
       save("removePoint",id,{},"points"),
     editPoint: id => editPoint(plan,id),
     saveRule(id) {
-      const data = values(".plannerForm"), checked = [];
+      const data = values("dialog .plannerForm"), checked = [];
       const deps = Object.keys(data).filter(k=>k.startsWith("dep-"));
       for (const k of deps) {
         if (data[k]) checked.push(k.slice(4));
@@ -150,7 +156,7 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
     unmark: id => save("markPoint",id,{done:false},"points"),
     savePrefs() {
       const prefs = values("#prefs");
-      prefs.minutes = Array.from({length:7},(_,i)=>prefs["m"+i]);
+      prefs.minutes = prefs.scheduled ? Array.from({length:7},(_,i)=>prefs["m"+i]) : plan.prefs.minutes;
       for (let i=0;i<7;i++) delete prefs["m"+i];
       return save("preferences","",prefs);
     },

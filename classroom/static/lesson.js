@@ -1,6 +1,6 @@
 import { button, escape, icon, modal } from "./ui.js";
 
-import { planning, usage } from "./study.js";
+import { outline, planning, priorityLine, usage } from "./study.js";
 
 function materialExercise(text) {
   return text.split(/(```[^\n]*\n[\s\S]*?\n```)/g).map((part, i) =>
@@ -46,7 +46,7 @@ function record(e, appeal = false) {
  ${
    e.verdict
      ? `<div class="feedback ${e.verdict}"><div class="line"><b>${verdicts[e.verdict]}</b>${appeal ? button("appeal", "有异议", "link") : ""}</div>
- ${escape(e.feedback)}<details><summary>查看分项依据</summary>${e.checks.map((c, i) => `<div>第 ${i + 1} 项 · ${checks[c.status]} ${c.quote ? "「" + escape(c.quote) + "」" : ""}</div>`).join("")}</details></div>`
+ ${escape(e.feedback)}${e.focus && ["incorrect","partial"].includes(e.verdict) ? `<p><b>下一步</b>　${escape(e.focus)}</p>` : ""}<details><summary>查看分项依据</summary>${e.checks.map((c, i) => `<div>第 ${i + 1} 项 · ${checks[c.status]} ${c.quote ? "「" + escape(c.quote) + "」" : ""}</div>`).join("")}</details></div>`
      : ""
  }</div>`;
 }
@@ -60,7 +60,7 @@ export function progress(r) {
       )
       .join("") +
     (r.held?.length ? `<p>资料待补 · ${escape(r.held.join("、"))}。已保留在课程重点，未计作答。</p>` : "") +
-    usage(r) + `<p>模拟作答不算独立证据。可在学习计划中查看复测安排。</p>${button("exportPreview", "预览脱敏记录", "outline", "file")}${r.state !== "awaitLesson" && r.evidence.at(-1)?.events.some(e => e.verdict) ? button("reviewPack", "本题复核包", "outline") : ""}`
+    outline(r) + usage(r) + `<p>模拟作答不算独立证据。可在学习计划中查看复测安排。</p>${button("exportPreview", "预览脱敏记录", "outline", "file")}${r.state !== "awaitLesson" && r.evidence.at(-1)?.events.some(e => e.verdict) ? button("reviewPack", "本题复核包", "outline") : ""}`
   );
 }
 export function simulate(r) {
@@ -115,6 +115,8 @@ function nextStep(r) {
 export function lesson(r) {
   if (r.paused || r.finished)
     return `<div class="narrow"><a class="back" href="#home">${icon("back")}首页</a><section class="card"><h1>${r.paused ? "已暂停" : "本课小结"}</h1><h2>${escape(r.name)}</h2>
+ ${r.finished && r.guide && !r.number && !r.held.length ? "<p>本节以背景知识为主，先不出题。需要时可从「课程重点」回看。</p>" : ""}
+ ${r.finished && r.guide?.more ? button("continueSection","继续下一节","primary","arrow") : ""}
  ${r.paused ? button("resume", "恢复学习", "primary", "arrow") : ""}${progress(r)}
  ${r.finished ? nextStep(r) : ""}</section></div>`;
   if (r.state === "planning") return planning(r);
@@ -138,8 +140,9 @@ export function lesson(r) {
   return `<div class="narrow classroom"><div class="line crumb"><span>${escape(r.name)}</span><strong>第 ${r.number} / ${r.total} 题</strong></div>
  <section class="card">
  <div class="line"><span class="goal">${icon("book")}${escape(r.goal)}</span>${r.blind ? "" : button("sources", "出处", "link")}</div>
+ ${priorityLine(r.emphasis)}
  <h1>${escape(r.title)}</h1>${r.seen ? "<small>已见题型与原题相同，仅作重复练习。</small>" : ""}<p class="intro quoted">${escape(r.task.explanation).replace(/(x = \[5\]|y = x|append|y = \[7\]|copy\(\))/g, "<code>$1</code>")}</p>
- ${r.provider ? `<small>3–6 分钟 · 完成本题即可暂停</small>` + materialExercise(r.task.exercise) : codeblock(r.task.exercise)}
+ ${r.provider ? materialExercise(r.task.exercise) : codeblock(r.task.exercise)}
  <div aria-live="polite">${events.map((e) => record(e, eligible === e && !["void", "pending", "skipped"].includes(r.state))).join("")}</div>
  ${renderControls(r)}</section>
  ${["open", "feedback"].includes(r.state) ? events.map((e, i) => e.kind === "稍后再看" ? button("revisit", "继续追问 · " + e.text, "row", "chat", i) : "").join("") : ""}

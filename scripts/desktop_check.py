@@ -60,11 +60,12 @@ def test(browser, db, first):
         page.goto(ORIGIN + "/index.html")
         if first:
             page.get_by_role("button", name="学习计划", exact=True).click()
-            expect(page.locator(".week button")).to_have_count(7)
+            expect(page.locator(".week button")).to_have_count(0)
+            expect(page.locator(".schedule").first).to_contain_text("建议顺序")
             page.get_by_role("button", name="课程重点", exact=True).click()
             expect(page.locator('[data-point="append"] .priority')).to_have_text("S")
             page.locator(".back").click()
-        page.get_by_role("button", name="继续学习").click()
+        page.get_by_role("button", name="试一节 Python 课" if first else "继续学习").click()
         draft = page.locator("#draft")
         expect(draft).to_be_visible()
         if first:

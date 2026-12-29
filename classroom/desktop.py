@@ -9,11 +9,13 @@ from uuid import UUID
 from pydantic import ValidationError
 from fastapi.responses import JSONResponse
 
-from . import server
+from . import providers, server
 from .engine import Invalid
 
 
 def dispatch(path, cmd=None):
+    if path == "model":
+        return providers.change_model(cmd, server.DB.parent)
     if path == "pdf":
         return server.pdf(server.PDFRequest.model_validate(cmd))
     if path == "action":

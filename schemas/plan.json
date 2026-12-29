@@ -15,12 +15,23 @@
           "goal",
           "requires",
           "source_ids",
-          "task"
+          "task",
+          "priority",
+          "reason"
         ],
         "properties": {
+          "priority": {
+            "enum": ["S", "A", "B", "C"]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
           "goal": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 300
           },
           "requires": {
             "type": "array",

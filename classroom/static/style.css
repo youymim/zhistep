@@ -969,3 +969,31 @@ header:has(.outline) {
 .pdfPage label { margin-top: 10px; display: block; }
 .pdfPage [type="checkbox"] { width: auto; }
 #hits button { margin-top: 6px; }
+.guided-intro, .resume-section, footer { flex-wrap: wrap; }
+.guided-intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 22px;
+  margin: 20px 0 14px;
+  border: 1px solid #d1e3ff;
+  border-radius: 18px;
+  background: #eaf4ff;
+}
+.guided-intro div, .resume-section div { flex: 1 1 250px; }
+.guided-intro p { margin: 6px 0 0; font-size: 15px; }
+.priority-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  align-items: center;
+  color: #445774;
+  font-size: 14px;
+  margin: 12px 0;
+}
+.priority-line span { flex: 1 1 210px; }
+@media (max-width: 420px) {
+  .brand b { display: none; }
+  .mode { padding: 7px; }
+}

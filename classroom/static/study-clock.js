@@ -29,7 +29,8 @@ export function studyClock(send, onLimit, onError) {
   function enter(fields, seconds) {
     last = activity = performance.now();
     waiting = false;
-    session = { fields, left: seconds * 1000, ms: 0, sleep: document.hidden };
+    // Free study has no reminder. Resuming after today's reminder must also stay quiet.
+    session = { fields, left: seconds > 0 ? seconds * 1000 : Infinity, ms: 0, sleep: document.hidden };
   }
   function stop() {
     sample();

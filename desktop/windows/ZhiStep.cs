@@ -13,7 +13,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("知阶")]
 [assembly: AssemblyProduct("知阶 ZhiStep")]
-[assembly: AssemblyVersion("0.9.0.0")]
+[assembly: AssemblyVersion("0.10.0.0")]
 
 internal sealed class ClassroomWindow : Form
 {
@@ -74,7 +74,16 @@ internal sealed class ClassroomWindow : Form
             core.NavigationStarting += (s,e) => {
                 if (!e.Uri.StartsWith(Origin + "/", StringComparison.Ordinal)) e.Cancel = true;
             };
-            core.NewWindowRequested += (s,e) => e.Handled = true;
+            core.NewWindowRequested += (s,e) => {
+                e.Handled = true;
+                const string keys = "https://platform.deepseek.com/api_keys";
+                if (e.IsUserInitiated && e.Uri == keys) {
+                    try { Process.Start(keys); }
+                    catch (System.ComponentModel.Win32Exception) {
+                        MessageBox.Show("请在浏览器中打开 " + keys, Title);
+                    }
+                }
+            };
             core.PermissionRequested += (s,e) => e.State = CoreWebView2PermissionState.Deny;
             core.NavigationCompleted += (s,e) => {
                 if (exiting) return;

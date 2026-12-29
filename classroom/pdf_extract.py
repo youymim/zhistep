@@ -9,17 +9,23 @@ MAX_PAGES = 100
 MAX_CHARS = 180_000
 
 
-def extract(raw):
+def extract(raw, start=1, count=None):
     from pypdf import PdfReader
 
-    reader = PdfReader(BytesIO(raw), strict=False)
+    reader = PdfReader(BytesIO(raw) if isinstance(raw, bytes) else raw, strict=False)
     if reader.is_encrypted:
         return {"error": "不支持加密 PDF。请改用有权复制的文字。"}
-    if not 1 <= len(reader.pages) <= MAX_PAGES:
-        return {"error": "请选取 1–100 页的 PDF 章节。"}
+    total = len(reader.pages)
+    if not 1 <= total <= 100_000:
+        return {"error": "请选择有正文且不超过 10 万页的 PDF。"}
+    if count is None and total > MAX_PAGES:
+        return {"error": "请从资料库重新选择文件，按页分批读取。"}
+    if not 1 <= start <= total or (count is not None and not 1 <= count <= MAX_PAGES):
+        return {"error": f"页码超出范围。请从第 1–{total} 页开始，每次最多 100 页。"}
     result = []
     size = 0
-    for number, page in enumerate(reader.pages, 1):
+    for number in range(start, min(total + 1, start + (count or MAX_PAGES))):
+        page = reader.pages[number - 1]
         warnings = []
         text = ""
         try:
@@ -40,18 +46,24 @@ def extract(raw):
             warnings.append("可能是扫描页或空页，未提取到文字")
         size += len(text)
         if size > MAX_CHARS:
-            return {"error": "文字超过 18 万字，请分章节导入。"}
+            if count is not None and result:
+                break
+            return {"error": "文字超过 18 万字，请换一个起始页或粘贴部分正文。"}
         # A heading is a suggestion only. Never turn it into a fabricated source quotation.
         first = next((line.strip() for line in text.splitlines() if line.strip()), "")
         heading = first if len(first) <= 80 and re.match(r"^(第.+[章节篇]|\d+(\.\d+)*\s|Chapter\s|#\s)", first, re.I) else ""
         result.append(dict(number=number, text=text, warnings=warnings, heading=heading))
-    return {"pages": result}
+    return {"pages": result, "total": total}
 
 
 if __name__ == "__main__":
     logging.disable(logging.CRITICAL)
     try:
-        data = extract(sys.stdin.buffer.read())
+        if len(sys.argv) == 3:
+            # The local temporary file is seekable. Do not duplicate it in memory.
+            data = extract(sys.stdin.buffer, int(sys.argv[1]), int(sys.argv[2]))
+        else:
+            data = extract(sys.stdin.buffer.read())
     except Exception:
         data = {"error": "无法读取 PDF，请检查文件是否完整，或粘贴正文。"}
     print(json.dumps(data))

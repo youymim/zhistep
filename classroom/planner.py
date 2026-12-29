@@ -102,6 +102,16 @@ def check_graph(nodes):
 
 def choose(candidates, remaining, left, last):
     """Tie break by usable minutes, then by continuity. Each item counts at most once."""
+    if left is None:
+        # Keep eligible personal work ahead of sample lessons, even if a sample
+        # would otherwise be promoted as another sample's prerequisite.
+        def rank(candidate):
+            priority, key = candidate
+            item = remaining[key]
+            return (bool(item.get("current")), item["kind"] == "复测", not item.get("builtin"),
+                    priority, item["course"] == last, -item["minutes"])
+
+        return max(candidates, key=rank)[1]
     best = max(priority for priority, _ in candidates)
     mask = (1 << (left + 1)) - 1
     fit = {}
@@ -124,7 +134,7 @@ def choose(candidates, remaining, left, last):
 
 
 def schedule(points, days, mode="标准学习", deadline=""):
-    """One allocation per capability, across all kinds. Inputs are not mutated."""
+    """A day with capacity=None is an ordered backlog, independent of time spent."""
     require(len({p["id"] for p in points}) == len(points), "任务标识重复。")
     nodes = {p["id"]: p.copy() for p in points}
     errors = check_graph(nodes)
@@ -164,9 +174,9 @@ def schedule(points, days, mode="标准学习", deadline=""):
     result, totals = [], Counter()
     for slot in days:
         day, capacity = slot["day"], slot["capacity"]
-        require(capacity >= 0 and slot["spent"] >= 0)
-        available = max(0, capacity - slot["spent"])
-        left, tasks, last = available, [], ""
+        require((capacity is None or capacity >= 0) and slot["spent"] >= 0)
+        left = None if capacity is None else max(0, capacity - slot["spent"])
+        tasks, last = [], ""
         if left and not result:
             current = next((p for p in remaining.values() if p.get("current")), None)
             if current and current["minutes"] > left:
@@ -177,10 +187,10 @@ def schedule(points, days, mode="标准学习", deadline=""):
                 totals["续课"] += 1
                 left -= 1
         urgent = bool(deadline and deadline <= after(day, 3))
-        while left:
+        while left is None or left:
             candidates = []
             for key, p in remaining.items():
-                if (p.get("due") or "") > day or p["minutes"] > left:
+                if (p.get("due") or "") > day or (left is not None and p["minutes"] > left):
                     continue
                 if not all(dep in completed for dep in p["deps"]):
                     continue
@@ -206,10 +216,11 @@ def schedule(points, days, mode="标准学习", deadline=""):
             item = remaining.pop(key)
             last = item["course"]
             tasks.append(item)
-            left -= item["minutes"]
+            if left is not None:
+                left -= item["minutes"]
             totals[item["kind"]] += item["minutes"]
             completed.add(key)
-        result.append(slot | dict(tasks=tasks, free=left, planned=available-left))
+        result.append(slot | dict(tasks=tasks, free=left, planned=sum(t["minutes"] for t in tasks)))
     for key, p in remaining.items():
         if any(d not in completed for d in p["deps"]):
             excluded[key] = "必要前置未排入，后续任务顺延"
@@ -219,6 +230,8 @@ def schedule(points, days, mode="标准学习", deadline=""):
             excluded[key] = f"没有连续 {p['minutes']} 分钟的空档，本轮推迟"
     deferred = [dict(id=k, title=nodes[k]["title"], course=nodes[k]["course"], reason=v)
                 for k, v in excluded.items()]
+    flexible = any(d["capacity"] is None for d in result)
     return dict(days=result, totals=dict(totals), deferred=deferred,
-                capacity=sum(d["capacity"] for d in result), planned=sum(totals.values()),
-                free=sum(d["free"] for d in result), spent=sum(d["spent"] for d in result))
+                capacity=None if flexible else sum(d["capacity"] for d in result),
+                free=None if flexible else sum(d["free"] for d in result),
+                planned=sum(totals.values()), spent=sum(d["spent"] for d in result))

@@ -56,9 +56,13 @@ def validate(action, data, content, finish_reason='stop'):
         require(private['hints'][0].strip()!=private['hints'][1].strip(),'duplicate hints')
         require(private['solution'].strip() not in public['exercise']+public['explanation'],'solution copied')
     elif action=='plan':
+        seen = set()
         for node in out['units']:
             sources(node)
-            filled(node['goal'],node['task'])
+            filled(node['goal'],node['task'],node['reason'],*node['requires'])
+            identity = (''.join(node['goal'].split()), frozenset(node['source_ids']))
+            require(identity not in seen, 'duplicate learning goal')
+            seen.add(identity)
     elif action in ('review','clarify'):
         sources(out)
         if action=='review':

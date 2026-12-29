@@ -59,6 +59,22 @@ class Schedule(unittest.TestCase):
         items[1]["skip"] = True
         self.assertFalse(tasks(planner.schedule(items, days(60))))
 
+    def test_unlimited_order_respects_dependencies_and_review_dates(self):
+        slots = days(None, None)
+        slots[0]["spent"] = 1440
+        items = [
+            point("当前", 4, current=True), point("到期", 15, kind="复测", due=slots[0]["day"]),
+            point("核心", 480, level="S", deps=["基础"]), point("基础", 480),
+            point("明天", 3, kind="复测", due=slots[1]["day"]), point("拓展", 5, level="C"),
+        ]
+        schedule = planner.schedule(items, slots)
+        self.assertIsNone(schedule["capacity"])
+        self.assertIsNone(schedule["free"])
+        self.assertEqual([[p["id"] for p in d["tasks"]] for d in schedule["days"]],
+                         [["当前", "到期", "基础", "核心"], ["明天"]])
+        self.assertEqual(schedule["planned"], 982)
+        self.assertFalse(schedule["deferred"])
+
     def test_conflicts_and_independent_work(self):
         items = [point("a",1,deps=["b"]), point("b",1,deps=["a"]),
                  point("c",1,deps=["gone"]), point("d",2)]
@@ -187,6 +203,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(before["revision"],after["revision"])
 
     def test_model_wait_pause_clock_duplicate_and_manual_correction(self):
+        self.change("preferences", scheduled=True, minutes=[15]*7)
         uid = self.send("start", choice="python")
         cmd = server.Command(action="clock",target=uid,token=uuid4(),first=5000,last=0)
         server.act(cmd)
@@ -197,6 +214,65 @@ class Integration(unittest.TestCase):
         self.change("adjustTime",minutes=12)
         self.assertEqual(server.planner_view()["times"]["active"],720)
         self.assertLessEqual(server.home()["today"]["planned"],3)
+
+    def test_free_study_survives_long_day_and_resumes_the_same_question(self):
+        uid = self.send("start", choice="python")
+        self.move(uid, "draft", text="先记一半")
+        self.move(uid, "pause")
+        self.change("adjustTime", minutes=240)
+        self.assertFalse(server.planner_view()["prefs"]["scheduled"])
+        self.assertIsNone(server.classroom(uid)["remaining"])
+        self.change("preferences", goal="Python", deadline=planner.after(self.today, -1))
+        self.assertIsNone(server.home()["today"]["capacity"])
+        self.assertTrue(server.home()["today"]["tasks"][0]["current"])
+        self.move(uid, "resume")
+        self.assertEqual(server.classroom(uid)["draft"], "先记一半")
+        self.assertEqual(server.planner_view()["times"]["active"], 14400)
+
+    def test_free_study_prefers_unfinished_materials_to_sample_courses(self):
+        def first():
+            return server.home()["today"]["tasks"][0]
+
+        self.assertEqual(first()["point"], "append")
+        self.assertTrue(first()["builtin"])
+        source = self.send("import", text="a = 2\na += 1\nprint(a)\n\nb = 9\nb -= 3\nprint(b)")
+        reading = self.add("跟踪两个变量", source=source, kind="阅读")
+        self.assertEqual(first()["point"], reading)
+        uid = self.send("study", target=source, choice="offline", last=2)
+        self.move(uid, "plan")
+        self.move(uid, "teach", order=[0, 1], goals=["第一段", "第二段"], first=2)
+        self.move(uid, "pause")
+        self.assertTrue(first()["current"])
+        self.assertEqual(first()["title"], "第二段")
+        self.move(uid, "resume")
+        self.move(uid, "submit", text="6")
+        self.move(uid, "next")
+        self.assertFalse(first()["builtin"])
+        self.assertEqual(first()["title"], "第一段")
+        self.change("pointRule", reading, due=self.today)
+        self.assertEqual(first()["point"], reading)
+        self.assertEqual(first()["kind"], "复测")
+        self.change("preferences", scheduled=True)
+        self.assertTrue(first()["builtin"])  # Weekly mode still prioritizes by time and level.
+
+    def test_legacy_minutes_and_opt_out(self):
+        uid = self.send("start", choice="python")
+        for minutes, scheduled in (([15]*7, False), ([10, 10, 20, 20, 30, 45, 0], True)):
+            self.change("preferences", minutes=minutes)
+            with closing(server.connect()) as db, db:
+                data = json.loads(db.execute("SELECT data FROM planning WHERE id=1").fetchone()[0])
+                data["prefs"].pop("scheduled")
+                db.execute("UPDATE planning SET data=? WHERE id=1", (json.dumps(data),))
+            self.assertEqual(server.planner_view()["prefs"]["scheduled"], scheduled)
+            self.assertEqual(server.classroom(uid)["remaining"],
+                             minutes[date.today().weekday()]*60 if scheduled else None)
+        self.change("today", minutes=1)
+        self.assertEqual(server.classroom(uid)["remaining"], 60)
+        self.change("preferences", scheduled=False, minutes=minutes)
+        self.assertIsNone(server.classroom(uid)["remaining"])
+        self.assertEqual(server.planner_view()["prefs"]["minutes"], minutes)
+        self.change("preferences", scheduled=True, minutes=[15]*7)
+        self.assertEqual(server.classroom(uid)["remaining"], 900)
 
     def test_source_binding_and_delete(self):
         uid = self.send("import", text="# 一章\n正文")

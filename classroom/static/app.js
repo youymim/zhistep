@@ -1,4 +1,5 @@
-import { hitsList, pageLabel, pdfPreview, selectedPages } from "./documents.js";
+import { textBatches, showText } from "./file-batches.js";
+import { hitsList, pageLabel, pdfPreview, selectedPages, switchPDF } from "./documents.js";
 import { desktop, desktopRequest, onDesktopClose } from "./desktop.js";
 import {
   $,
@@ -10,20 +11,23 @@ import {
   home,
   catalog,
   library,
+  libraryItems,
   preview,
   help,
 } from "./ui.js";
 import { lesson, progress, simulate, ask } from "./lesson.js";
 
-import { limits, settings, setup, question, confirmSend, usage, reviewPack } from "./study.js";
+import { guidedPreview, limits, settings, setup, question, confirmSend, usage, reviewPack } from "./study.js";
 
 import { planningUI } from "./plan-actions.js";
 import { studyClock } from "./study-clock.js";
 
 let waiting;
+let pendingSection;
 const app = $("#app"),
   notice = $("#notice");
 let originalFile,
+  batches,
   dashboard,
   run,
   source,
@@ -98,7 +102,8 @@ function draw() {
   $("#tools").innerHTML =
     run.finished || run.paused
       ? button("help", "使用帮助", "", "help")
-      : button("progress", "记录", "", "list") +
+      : (run.provider === "deepseek" ? button("settings", "模型设置", "", "layers") : "") +
+        button("progress", "记录", "", "list") +
         button("pause", "暂停", "outline", "pause");
 }
 function navigate(hash) {
@@ -107,6 +112,7 @@ function navigate(hash) {
 }
 async function route() {
   const visit = ++page;
+  pendingSection = null;
   if (waiting) {
     const job = waiting;
     waiting = null;
@@ -150,10 +156,13 @@ async function route() {
       source = data;
       if (!dashboard) dashboard = await api("home");
       if (visit !== page) return;
+      $(".mode").textContent = "本机预览";
+      $("#tools").innerHTML = button("settings", "模型设置", "", "layers") + button("help", "使用帮助", "", "help");
       app.innerHTML = preview(data);
     } else {
-      originalFile = null;
+      batches = originalFile = null;
       dashboard = data;
+      $(".mode").textContent = data.configured ? "DeepSeek 已接入" : "本机课堂";
       $("#tools").innerHTML = button("settings", "模型设置", "", "layers") + button("help", "使用帮助", "", "help");
       app.innerHTML = name === "library" ? library(data.sources) : home(data);
     }
@@ -217,6 +226,7 @@ onDesktopClose(async () => {
   await flush();
 });
 window.addEventListener("pagehide", () => {
+  if ($("#apiKey")) $("#apiKey").value = "";
   const cmd = draftCommand();
   if (cmd && !saving && !busy) api("action", cmd, true).catch(() => {});
 });
@@ -225,33 +235,24 @@ app.addEventListener("change", async (e) => {
   if (e.target.id !== "upload") return;
   const file = e.target.files[0];
   if (!file) return;
-  if (/\.pdf$/i.test(file.name)) {
-    const input = e.target;
-    input.disabled = true;
-    $("#fileProgress").textContent = "正在本机提取文字…";
-    try {
-      await pdfPreview(file, api, input);
-    } catch (error) {
-      if (input.isConnected) alertUser(error.message || "PDF 读取失败，请改用粘贴正文。");
-    } finally {
-      input.value = "";
-      input.disabled = false;
-      if (input.isConnected) $("#fileProgress").textContent = "";
-    }
-    return;
-  }
+  const input = e.target;
+  input.disabled = true;
+  $("#fileProgress").textContent = "正在本机读取…";
   try {
-    if (!/\.(txt|md|markdown)$/i.test(file.name) || file.size > 800000)
-      throw Error();
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(
-      await file.arrayBuffer(),
-    );
-    if (text.length > 200000 || text.includes("\x00")) throw Error();
-    originalFile = text;
-    $("#material").value = text;
-    $("#filename").value = file.name.slice(0, 100);
-  } catch {
-    alertUser("请选择 20 万字以内的 UTF-8 TXT 或 Markdown 文件。");
+    if (/\.pdf$/i.test(file.name)) {
+      await pdfPreview(file, api, input);
+    } else {
+      const parts = await textBatches(file, input);
+      if (!input.isConnected) return;
+      originalFile = await showText(parts, 0);
+      batches = parts;
+    }
+  } catch (error) {
+    if (input.isConnected) alertUser(error.message || "读取失败，请改用粘贴正文。");
+  } finally {
+    input.value = "";
+    input.disabled = false;
+    if (input.isConnected) $("#fileProgress").textContent = "";
   }
 });
 async function interrupt(action) {
@@ -277,7 +278,7 @@ async function execute(cmd) {
       await clock.stop();
       timedStep = null;
     }
-    if (cmd.consent && cmd.action !== "probe") {
+    if (cmd.consent) {
       clock.suspend(true);
       waiting = cmd;
       close();
@@ -292,8 +293,6 @@ async function execute(cmd) {
     switch (cmd.action) {
       case "backup":
         return alertUser("已校验并保存至本机数据目录的 backups 文件夹。" + result.backup);
-      case "probe":
-        return alertUser("连接成功，模型列表包含 deepseek-flash。");
       case "focus":
       case "revisit":
       case "study":
@@ -324,6 +323,7 @@ async function execute(cmd) {
     draw();
     if (["next", "resume", "loadUnit", "parkUnit"].includes(cmd.action)) window.scrollTo(0, 0);
     if (cmd.action === "retry") $("#draft").focus();
+    return updated;
   } catch (e) {
     if (visit !== page) return;
     if (cmd.consent) {
@@ -363,6 +363,8 @@ async function act(action, value) {
       return;
     case "close":
       return close();
+    case "chooseFile":
+      return navigate("library");
     case "home":
     case "library":
       return navigate(action);
@@ -384,11 +386,83 @@ async function act(action, value) {
       if (confirm("将所有课堂和资料复制到本机备份目录？删除原记录不会同时删除备份。")) return go("backup");
       return;
     case "settings":
-      return settings(dashboard.configured, dashboard.prices);
-    case "probe":
-      if (confirm("使用本机密钥向 DeepSeek 查询模型列表？不发送学习数据。"))
-        return go("probe", { consent: true });
+      if (!dashboard) dashboard = await api("home");
+      return settings(dashboard);
+    case "connectModel":
+    case "disconnectModel":
+    case "probe": {
+      const field = $("#apiKey"), status = $("#modelResult"), visit = page;
+      const remember = !!$("#rememberKey")?.checked;
+      const clearing = ["saved", "locked"].includes(dashboard.model.mode);
+      const connecting = action === "connectModel";
+      if (connecting && !field.reportValidity()) return;
+      const prompt = action === "disconnectModel"
+        ? "断开 DeepSeek？" + (clearing ? "会清除此账户已保存的密钥。" : "") +
+          (dashboard.model.environment ? "系统环境变量不受影响，重启后会恢复使用。" : "") +
+          "已发出的请求仍可能计费。"
+        : "用密钥向 api.deepseek.com 查询模型列表？不发送学习数据。" +
+          (connecting && clearing && !remember ? "成功后将清除旧密钥，仅本次运行使用新密钥。" : "");
+      if (!confirm(prompt)) return;
+      const request = connecting ? {action:"connect", key:field.value.trim(), remember, consent:true}
+        : action === "probe" ? command("probe", {consent:true}) : {action:"disconnect"};
+      field.value = "";
+      field.readOnly = true;
+      status.textContent = action === "disconnectModel" ? "正在断开…" : "正在测试连接…";
+      try {
+        const result = await api(action === "probe" ? "action" : "model", request);
+        if (action !== "probe") {
+          Object.assign(dashboard, result);
+          if (!run && !location.hash.startsWith("#source/"))
+            $(".mode").textContent = result.configured ? "DeepSeek 已接入" : "本机课堂";
+          if (!location.hash || location.hash === "#home") app.innerHTML = home(dashboard);
+        }
+        if (visit === page && $("dialog").open)
+          settings(dashboard, action === "disconnectModel" ? "已断开。" : "连接测试通过。", field.dataset.after);
+      } catch (error) {
+        status.textContent = error.permanent ? error.message : "本机服务未响应，请刷新后核对接入状态。";
+      } finally {
+        field.readOnly = false;
+      }
       return;
+    }
+    case "resumeSection":
+      return navigate("run/" + source.bookmark.resume);
+    case "fromBookmark":
+    case "autoStudy":
+    case "continueSection": {
+      const visit = page;
+      const next = action === "fromBookmark" ? source.bookmark :
+        action === "continueSection" && (run || dashboard.continuation);
+      const request = next
+        ? {target:next.sourceId, first:next.guide.last + 1, last:next.guide.end}
+        : {target:source.id, first:$("#first").valueAsNumber, last:$("#last").valueAsNumber};
+      const state = await api("home");
+      if (visit !== page) return;
+      dashboard = state;
+      if (!state.configured) return settings(dashboard, "", action);
+      if (!state.prices) return alertUser("未找到有效的本机费率，已暂停付费备课。");
+      const section = await api("action", command("previewLesson", request));
+      if (visit !== page) return;
+      pendingSection = request;
+      return guidedPreview(section, state.prices);
+    }
+    case "startSection": {
+      const billing = limits();
+      if (!billing || !pendingSection) return;
+      const visit = page;
+      const {id} = await api("action", command("study", {
+        ...pendingSection, ...billing, choice:"deepseek", guided:true,
+      }));
+      if (visit !== page) return;
+      history.pushState(null, "", "#run/" + id);
+      await route();
+      if (run?.id !== id || run.revision !== 0 || page !== visit + 1) return;
+      const planned = await go("plan", {target:id, revision:0, consent:true});
+      // Persist the plan first. Cancel, pause, navigation or a failed request ends this consent.
+      if (planned && planned === run && planned.revision === 1 && !planned.finished && !planned.paused && page === visit + 1)
+        return go("beginGuided", {target:id, revision:planned.revision, consent:true});
+      return;
+    }
     case "setup":
       return setup(source, dashboard.configured, dashboard.prices);
     case "offline":
@@ -471,6 +545,39 @@ async function act(action, value) {
         text: originalFile ?? $("#material").value,
         choice: $("#filename").value,
       });
+    case "prevPDF":
+    case "nextPDF":
+    case "rangePDF":
+    case "saveMorePDF":
+    case "prevText":
+    case "nextText":
+    case "switchText":
+    case "saveMoreText": {
+      const pdf = action.endsWith("PDF");
+      let saved = "";
+      try {
+        if (action.startsWith("saveMore")) {
+          const choice = $(pdf ? "#pdfName" : "#filename").value;
+          const fields = pdf ? {pages:selectedPages()} : {text:originalFile ?? $("#material").value};
+          if (pdf && !fields.pages.length) return alertUser("请勾选至少一页有正文的资料。");
+          await api("action", command(pdf ? "importPDF" : "import", {choice, ...fields}));
+          saved = "已保存 " + (choice || "未命名资料") + "。";
+          const data = await api("home");
+          if (!$("#libraryItems")) return;
+          $("#libraryItems").innerHTML = libraryItems(data.sources);
+        }
+        if (pdf) return await switchPDF(action, saved);
+        if (action === "switchText" && !$("#batchIndex").reportValidity()) return;
+        if (!saved && (originalFile !== batches.text || $("#filename").value !== batches.name)
+            && !confirm("换批将放弃未保存的编辑，继续吗？")) return;
+        const index = action === "switchText" ? $("#batchIndex").valueAsNumber - 1
+          : batches.index + (action === "prevText" ? -1 : 1);
+        originalFile = await showText(batches, index, saved);
+      } catch (error) {
+        alertUser(saved + error.message);
+      }
+      return;
+    }
     case "savePDF": {
       const pages = selectedPages();
       if (!pages.length) return alertUser("请勾选至少一页有正文的资料。");

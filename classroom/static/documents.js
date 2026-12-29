@@ -1,3 +1,4 @@
+import { batchName } from "./file-batches.js";
 import { $, button, escape, modal } from "./ui.js";
 
 export function pageLabel(s) {
@@ -6,30 +7,99 @@ export function pageLabel(s) {
     (s.heading ? " · " + escape(s.heading) : "") + (s.edited ? " · 已校订" : "");
 }
 
+let pdf;
+
 export async function pdfPreview(file, api, input) {
-  if (file.size > 8 * 1024 ** 2) throw Error("请选取不超过 8 MiB 的 PDF 章节。");
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let content = "";
-  for (let i=0; i<bytes.length; i+=32768)
-    content += String.fromCharCode(...bytes.subarray(i, i+32768));
-  const {pages} = await api("pdf", {content:btoa(content)});
-  if (!input.isConnected) return;
-  const sample = [1, Math.ceil(pages.length/2), pages.length];
-  modal("校对 PDF 文字", `<p>共 ${pages.length} 页。已展开首、中、尾页。请对照原文件检查缺图、错列、乱码和代码缩进。未做 OCR。</p>
-    <p>可逐页取消勾选或粘贴替换。印刷页码留空表示未知。只保存勾选页的校订文字和标注，原 PDF 留在本机原位置。</p>
-    <label>资料名称<input id="pdfName" maxlength="100" value="${escape(file.name.slice(0,100))}"></label>
+  if (!file.size || file.size > 512 * 1024 ** 2) throw Error("请选择非空且不超过 512 MiB 的文字 PDF。更大的书可先另存所需章节。");
+  let upload, offset = 0;
+  const release = () => {
+    window.removeEventListener("pagehide", release);
+    if (upload) api("pdf", {op:"close", upload}, true).catch(() => {});
+    if (pdf?.upload === upload) pdf = null;
+  };
+  try {
+    while (offset < file.size) {
+      if (!input.isConnected) return release();
+      const bytes = new Uint8Array(await file.slice(offset, offset + 2 * 1024 ** 2).arrayBuffer());
+      let content;
+      if (bytes.toBase64) content = bytes.toBase64();
+      else {
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 32768)
+          binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+        content = btoa(binary);
+      }
+      ({upload, offset} = await api("pdf", {op:"append", upload, offset, content}));
+      if (input.isConnected) $("#fileProgress").textContent = "正在本机读取 · " + Math.floor(offset / file.size * 100) + "%";
+    }
+    if (!input.isConnected) return release();
+    $("#fileProgress").textContent = "正在提取前 20 页…";
+    const data = await api("pdf", {op:"read", upload});
+    if (!input.isConnected) return release();
+    pdf = {api, upload, name:file.name};
+    showPdf(data, 20);
+    $("dialog").addEventListener("close", release, {once:true});
+    window.addEventListener("pagehide", release, {once:true});
+  } catch (err) {
+    release();
+    throw err;
+  }
+}
+
+export async function switchPDF(action, saved = "") {
+  const {api, upload, first, last, count} = pdf;
+  const panel = $("#pdfFirst");
+  const custom = action === "rangePDF";
+  if (custom && (!panel.reportValidity() || !$("#pdfCount").reportValidity())) return;
+  if (!saved && pdf.edited && !confirm("换页将放弃本批尚未保存的校订，继续吗？")) return;
+  const start = custom ? panel.valueAsNumber : action === "prevPDF" ? Math.max(1, first - count) : last + 1;
+  const size = custom ? $("#pdfCount").valueAsNumber : count;
+  const status = $("#pdfStatus");
+  status.textContent = saved + "正在本机提取文字…";
+  try {
+    const preview = await api("pdf", {op:"read", upload, first:start, count:size});
+    if (!panel.isConnected || !$("dialog").open) return;
+    showPdf(preview, size, saved);
+  } catch (err) {
+    status.textContent = saved;
+    throw err;
+  }
+}
+
+function showPdf({pages, total}, count, saved = "") {
+  const first = pages[0].number, last = pages.at(-1).number;
+  Object.assign(pdf, {first, last, count, edited:false});
+  const sample = [first, Math.floor((first + last) / 2), last];
+  const name = batchName(pdf.name, first === 1 && last === total ? "" : " · 第 " + first + "–" + last + " 页");
+  modal("校对 PDF 文字", `<p>共 ${total} 页，正在预览第 ${first}–${last} 页。每批最多 100 页、18 万字。</p>
+    <div class="actions">
+      <label>从第 <input id="pdfFirst" type="number" min="1" max="${total}" value="${first}" required> 页</label>
+      <label>读取 <input id="pdfCount" type="number" min="1" max="100" value="${count}" required> 页</label>
+      ${button("rangePDF","按页读取","outline")}
+      ${first > 1 ? button("prevPDF","上一批") : ""}
+      ${last < total ? button("nextPDF","下一批") : ""}
+    </div>
+    <small id="pdfStatus" role="status"></small>
+    <p>已展开首、中、尾页。核对缺图、错列、乱码和代码缩进。无 OCR，可粘贴替换。只保存勾选页的文字和标注。</p>
+    <label>资料名称<input id="pdfName" maxlength="100" value="${escape(name)}"></label>
     ${pages.map(p => `<details class="saved pdfPage" data-number="${p.number}" ${sample.includes(p.number) ? "open" : ""}>
       <summary>文件第 ${p.number} 页 · ${p.text.length} 字<small>${p.warnings.length ? "待处理 · " + escape(p.warnings.join("；")) : "请核对"}</small></summary>
       <label class="check"><input type="checkbox" ${p.text.trim() ? "checked" : ""}> 保存这一页</label>
       <label>印刷页码<input class="printed" maxlength="30" placeholder="例如 iv 或 12"></label>
       <label>标题<input class="heading" maxlength="80" value="${escape(p.heading)}"></label>
       <label>正文<textarea rows="8" maxlength="180000"></textarea></label></details>`).join("")}
-    <div class="actions">${button("savePDF","确认所选页并保存","primary")}${button("close","取消")}</div>`);
+    <div class="actions">${button("savePDF","确认所选页并保存","primary")}
+      ${last < total ? button("saveMorePDF","保存并读下一批","outline") : ""}
+      ${button("close","取消")}</div>`);
+  $("#pdfStatus").textContent = saved;
   document.querySelectorAll(".pdfPage textarea").forEach((area,i) => {
     area.defaultValue = pages[i].text;
     area.addEventListener("input", () => {
       area.closest("details").querySelector('[type="checkbox"]').checked = !!area.value.trim();
     });
+  });
+  document.querySelectorAll(".pdfPage input, .pdfPage textarea, #pdfName").forEach(field => {
+    field.addEventListener("input", () => { pdf.edited = true; });
   });
 }
 

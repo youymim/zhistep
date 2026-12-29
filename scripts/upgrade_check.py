@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from uuid import uuid4
 
@@ -14,7 +15,8 @@ def worker(app, db):
     runtime = app.resolve() / "runtime"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DEEPSEEK_", "AI_PROVIDER"))}
     env["ZHISTEP_DB"] = str(db)
-    with subprocess.Popen([runtime / "python.exe", "-B", "-u", "-X", "utf8", "-m", "classroom.desktop"],
+    executable = runtime / "python.exe" if os.name == "nt" else sys.executable
+    with subprocess.Popen([executable, "-B", "-u", "-X", "utf8", "-m", "classroom.desktop"],
                           cwd=runtime / "app", stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as proc:
         def request(path, **data):
             message = dict(id=str(uuid4()), path=path)

@@ -41,6 +41,7 @@ class Preferences(Input):
     deadline: str = ""
     mode: str = "标准学习"
     jobs: str = Field("", max_length=6000)
+    scheduled: bool = False
     minutes: list[int] = Field(default_factory=lambda: [15]*7, min_length=7, max_length=7)
     foundation: str = Field("", max_length=250)
 
@@ -71,7 +72,11 @@ class Rule(Input):
 def read(db):
     row = db.execute("SELECT revision,data FROM planning WHERE id=1").fetchone()
     if row:
-        return row[0], json.loads(row[1])
+        data = json.loads(row[1])
+        # Old plans also saved a default week when only a goal or grade was changed.
+        prefs = data["prefs"]
+        prefs.setdefault("scheduled", prefs["minutes"] != [15] * 7)
+        return row[0], data
     return 0, dict(prefs=Preferences().model_dump(), rules={}, extra={}, marks={}, today={})
 
 
@@ -110,11 +115,14 @@ def material_points(points, run):
     for i, unit in enumerate(study.catalog(run) or [None]):
         key = topic(run, i)
         ids = unit["source_ids"] if unit else [s["id"] for s in run["sources"]]
+        level = (unit or {}).get("priority", "A")
+        brief = level in ("B", "C")
         points.setdefault(key, dict(
             id=key, course=run["name"], chapter="资料课", source=run["sourceId"],
             title=unit["goal"] if unit else "准备小节", location="、".join(ids),
             stop=unit["task"] if unit else "选定一个目标", kind="新课",
-            low=3 if unit else 1, high=6 if unit else 2, base="A", basis="所选资料的可观察目标",
+            low=3 if unit and not brief else 1, high=6 if unit and not brief else 2,
+            base=level, basis=(unit or {}).get("reason", "所选资料的可观察目标"),
             origin="模型建议" if run["provider"] == "deepseek" and unit else "资料选段",
             requires=unit["requires"] if unit else [], deps=[], unit=i, owner=run["id"],
             issue=run.get("blockedUnits", {}).get(key)))
@@ -255,6 +263,7 @@ def tasks_for(points, runs, today):
             if not any(root in other["deps"] for other in points.values()):
                 continue
         yield dict(id=root, point=p["id"], course=p["course"], title=p["title"], stop=stop,
+                   builtin=p["id"] in DEFAULTS,
                    minutes=minutes, kind=kind, due=due, done=done, level=p["level"], deps=deps,
                    blocked="资料待补，请到课程重点核对选段" if p.get("issue") and not p.get("resume") else "",
                    current=current, weak=p["weak"], skip=p["skip"], relevant=p["relevant"], why=why)
@@ -279,8 +288,9 @@ def periods(db, data, today):
     for i in range(7):
         day = planner.after(today, i)
         weekday = date.fromisoformat(day).weekday()
-        capacity = data["today"].get(day, data["prefs"]["minutes"][weekday])
-        if data["prefs"]["deadline"] and day > data["prefs"]["deadline"]:
+        prefs = data["prefs"]
+        capacity = data["today"].get(day, prefs["minutes"][weekday] if prefs["scheduled"] else None)
+        if capacity is not None and prefs["deadline"] and day > prefs["deadline"]:
             capacity = 0
         days.append(dict(day=day, weekday=weekday, capacity=capacity,
                          spent=ceil(times["active"]/60) if not i else 0))
@@ -335,6 +345,8 @@ def update(db, runs, cmd, get_source):
         if cmd.action == "skipWeek":
             data["skipWeek"] = reflection.monday(today)
         elif cmd.action == "preferences":
+            # Legacy clients enabled weekly scheduling by sending the seven numbers.
+            payload.setdefault("scheduled", "minutes" in payload)
             prefs = Preferences.model_validate(payload)
             require(prefs.mode in planner.MODES and all(0 <= m <= 1440 for m in prefs.minutes),
                     "每日可用时间应在 0–1440 分钟之间。")

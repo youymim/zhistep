@@ -23,6 +23,15 @@ def split_source(text, heading_text=""):
     paragraph = None
 
     def emit(kind, start, end):
+        # Preserve offsets and fenced code. A dense chapter may have no blank lines.
+        while kind == "paragraph" and end - start > 4000:
+            limit = start + 4000
+            split = max(text.rfind(mark, start + 2000, limit) for mark in "\n。！？.!?")
+            stop = split + 1 if split >= 0 else limit
+            if text[stop - 1:stop + 1] == "\r\n":
+                stop -= 1
+            spans.append(dict(number=len(spans) + 1, kind=kind, start=start, end=stop))
+            start = stop
         spans.append(dict(number=len(spans) + 1, kind=kind, start=start, end=end))
 
     for line in text.splitlines(keepends=True):
@@ -56,7 +65,7 @@ def split_source(text, heading_text=""):
 
 class Page(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    number: int = Field(ge=1, le=100)
+    number: int = Field(ge=1, le=100_000)
     printed: str = Field(default="", max_length=30)
     heading: str = Field(default="", max_length=80)
     text: str = Field(max_length=180_000)
@@ -89,10 +98,17 @@ def preview_pdf(encoded):
     except ValueError:
         raise Invalid("无法解码 PDF。") from None
     require(raw.startswith(b"%PDF-") and len(raw) <= 8 * 1024**2, "文件不是有效 PDF 或超过 8 MiB。")
+    return read_pdf(raw)
+
+
+def read_pdf(stream, first=1, count=None):
+    args = [sys.executable, "-B", "-X", "utf8", "-m", "classroom.pdf_extract"]
+    if count is not None:
+        args.extend((str(first), str(count)))
+    source = {"input": stream} if isinstance(stream, bytes) else {"stdin": stream}
     try:
         result = subprocess.run(
-            [sys.executable, "-B", "-X", "utf8", "-m", "classroom.pdf_extract"],
-            input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            args, **source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             cwd=Path(__file__).resolve().parents[1], timeout=25, check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

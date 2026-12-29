@@ -6,7 +6,31 @@ from uuid import uuid4
 
 import appeals
 from contracts import messages
-from .engine import STUCK, attempts, guard, record_grade, require, transition
+from .engine import STUCK, attempts, guard, record_grade, require, status, transition
+
+
+OBJECTIVE = ("自学计算机，准备求职，时间有限。优先能读懂、解释、排错和动手应用的能力，"
+             "不预设岗位。若材料属于其他学科，改按该领域的实际应用和必要前置选重点。")
+
+
+def section(source, first, end):
+    """Only select whole spans. The end of the user's range is a hard boundary."""
+    spans = source["spans"]
+    require(1 <= first <= end <= len(spans), "请选择有效段号。")
+    size, body, last = 0, False, first - 1
+    for s in spans[first - 1:end]:
+        length = s["end"] - s["start"]
+        if body and (s["kind"] in ("heading", "unclosed") or size + length > 3600
+                     or last - first + 1 >= 6):
+            break
+        size += length
+        last = s["number"]
+        body |= s["kind"] != "heading"
+    require(size <= 12000, "这段内容过长。请将长代码拆成独立示例后重新导入。")
+    require(body, "所选范围末尾只有标题，请扩大范围或从正文开始。")
+    # A trailing title without any body should not create an empty follow-up lesson.
+    more = any(s["kind"] != "heading" for s in spans[last:end])
+    return dict(first=first, last=last, end=end, more=more)
 
 
 def excerpts(source, cmd):
@@ -23,6 +47,11 @@ def excerpts(source, cmd):
 
 
 def prepare(source, cmd):
+    guide = None
+    if cmd.guided:
+        require(cmd.choice == "deepseek")
+        guide = section(source, cmd.first, cmd.last)
+        cmd = cmd.model_copy(update={"last": guide["last"]})
     sources = excerpts(source, cmd)
     require(cmd.choice in ("offline", "deepseek"))
     if cmd.choice == "deepseek":
@@ -30,7 +59,7 @@ def prepare(source, cmd):
     return dict(course="material", name=f"{source['name']} · v{source['version']}",
                 sourceId=source["id"], sources=sources, provider=cmd.choice,
                 budget=cmd.budget, limit=cmd.limit, duration="每题 3–6 分钟",
-                steps=[], units=[], keys=[], revision=0, paused=False, finished=False)
+                guide=guide, steps=[], units=[], keys=[], revision=0, paused=False, finished=False)
 
 
 def catalog(run):
@@ -58,8 +87,9 @@ def select_units(run, cmd):
     names = dict(zip(cmd.order, cmd.goals))
     split = cmd.first - 1
     active = cmd.order[split:]
-    parked = cmd.order[:split] + [i for i in range(len(units)) if i not in names]
+    parked = cmd.order[:split] + [i for i in range(len(catalog(run))) if i not in names]
     ids = [unit_id(run, i) for i in active + parked]
+    units = catalog(run)
     updated = [units[i] | {"goal": names.get(i, units[i]["goal"]).strip()} for i in active + parked]
     run.update(units=updated[:len(active)], parked=updated[len(active):], unitIds=ids)
 
@@ -116,6 +146,15 @@ def teach(run, previous, ask):
                 prior_tasks=[s["lesson"]["item"]["public"]["exercise"][:160] for s in run["steps"]])
     if run.get("prior"):
         data.update(mode="review", prior_tasks=run["prior"])
+    elif run["steps"] and data["mode"] == "teach":
+        # Convey pacing only. Never send previous answers, private rubrics or objections.
+        last = run["steps"][-1]
+        if status(last) == "本次独立完成":
+            data["gap"] = "上一题独立完成，可换一个场景应用。"
+        elif last["state"] in ("passed", "shown"):
+            data["gap"] = "上一题经过订正、帮助或示范，先用更小的例子讲解。"
+        else:
+            data["gap"] = "上一题未验证，请勿假定已经学会。"
     item = ask("lesson", data)
     index = len(run["steps"])
     key = unit_id(run, index)
@@ -209,8 +248,18 @@ def change(run, cmd, previous, ask):
         return
     if action == "plan":
         require(not run["steps"] and not run["units"])
-        data = dict(objective="做一次可验证的练习", level="初学", scope="所选片段", sources=run["sources"])
-        run["units"] = ask("plan", data)["units"]
+        data = dict(objective=OBJECTIVE, level="初学", scope="仅所选片段", sources=run["sources"])
+        units = ask("plan", data)["units"]
+        if run.get("guide"):
+            run["parked"] = [u for u in units if u["priority"] == "C"]
+            units = [u for u in units if u["priority"] != "C"]
+            run["finished"] = not units
+        run["units"] = units
+        return
+    if action == "beginGuided":
+        require(run.get("guide") and not run["steps"] and run["units"])
+        run["keys"] = list(range(len(run["units"])))
+        teach(run, previous, ask)
         return
     if action == "teach":
         require(not run["steps"])

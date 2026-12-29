@@ -1,4 +1,5 @@
 import { $, button, modal, escape, icon } from "./ui.js";
+import { pageLabel } from "./documents.js";
 
 function rateText(prices) {
   return prices ? `本机估算费率 · 每百万输入 ${escape(prices.input)} 美元，输出 ${escape(prices.output)} 美元`
@@ -7,7 +8,7 @@ function rateText(prices) {
 
 export function budgetForm(prices, budgetId="budget") {
   return `<p>${rateText(prices)}。实际费用以供应商账单为准。</p>
-    <div class="actions"><label>预算（美分）<input type="number" id="${budgetId}" min="1" max="100" placeholder="1–100" required></label>
+    <div class="actions"><label>预算（美分）<input type="number" id="${budgetId}" min="1" max="100" value="10" required></label>
       <label>请求上限<input type="number" id="limit" min="1" max="20" value="10" required></label></div>
     <details class="saved"><summary>输出、超时与提醒</summary>
       <label>每次最多输出（tokens）<input id="maxOutput" type="number" min="256" max="4096" value="1800" required></label>
@@ -21,7 +22,8 @@ export function limits(budgetId="budget") {
   for (const id of [budgetId,"limit","maxOutput","timeout","warnAt"]) {
     const field = $("#" + id);
     if (!field.checkValidity()) {
-      if (field.closest("details")) field.closest("details").open = true;
+      for (let p = field.parentElement; p; p = p.parentElement)
+        if (p.tagName === "DETAILS") p.open = true;
       field.reportValidity();
       return null;
     }
@@ -30,12 +32,66 @@ export function limits(budgetId="budget") {
   return fields;
 }
 
-export function settings(configured, prices) {
-  modal("模型与预算", `<p>默认离线。示例课仅匹配预置案例，资料课可练整数更新或印章兑换。无需密钥。</p>
-    <h3>DeepSeek · deepseek-flash</h3>
-    <p>${configured ? "检测到服务器配置。每次发送前仍需确认。" : "尚未配置。在 Windows 用户环境变量设置 AI_PROVIDER 为 deepseek、DEEPSEEK_API_KEY 为你的密钥，然后重启知阶。请勿把密钥粘贴到资料或课堂。"} </p>
-    <p>在资料预览中选择 DeepSeek 并设置本课预算和请求上限。每课可以设置输出上限、超时和预算提醒。${rateText(prices)}。实际以供应商账单为准。连接测试只读取模型列表。</p>
-    ${configured ? button("probe", "测试连接", "outline") : ""}`);
+export function settings({ configured, prices, model }, message = "", after = "") {
+  const state = {
+    off: "未接入 · 仍可用示例课练习",
+    session: "已接入 · 仅本次运行使用",
+    saved: "已接入 · 已在此 Windows 账户加密保存",
+    environment: "已接入 · 使用本机环境变量",
+    locked: "无法读取已保存的密钥，请重新接入或清除",
+  }[model.mode];
+  const url = "https://platform.deepseek.com/api_keys";
+  const form = `<p>到 <a href="${url}" target="_blank" rel="noopener noreferrer">DeepSeek 控制台</a> 创建 API 密钥。只粘贴到下方输入框。</p>
+    <label>DeepSeek API 密钥<input id="apiKey" type="password" maxlength="512" required
+      autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="在此粘贴密钥"></label>
+    ${model.canRemember ? `<label class="pack"><input id="rememberKey" type="checkbox" ${model.mode === "saved" ? "checked" : ""}>
+      在此 Windows 账户加密保存</label>` : ""}
+    <p><small>${model.canRemember ? "不勾选则" : ""}仅在本次运行使用。测试只查询模型列表，不发送学习数据。</small></p>
+    ${button("connectModel", configured ? "测试并更换密钥" : "测试并接入", "primary", "shield")}`;
+  modal("接入 DeepSeek", `<p>${escape(model.name)} · ${state}</p>
+    <div id="modelResult" role="status">${escape(message)}</div>
+    ${configured && (after || location.hash.startsWith("#source/")) && prices ? button(after || "autoStudy", "继续上课", "primary", "arrow") : ""}
+    ${configured && !after && ["", "#home"].includes(location.hash) ? button("chooseFile", "去导入资料", "primary", "file") : ""}
+    ${configured ? `<details class="saved"><summary>更换密钥</summary>${form}</details>` : form}
+    <div class="actions">
+    ${configured ? button("probe", "测试连接", "outline") : ""}
+    ${configured || model.mode === "locked" ? button("disconnectModel", configured ? "断开连接" : "清除密钥", "danger") : ""}
+    </div>
+    ${model.environment && ["session", "off"].includes(model.mode) ?
+      "<p>本机还设置了环境变量，重启后会恢复使用。</p>" : ""}
+    <p>资料课联网授课和批改可能收费，发送前会请你确认。${rateText(prices)}。实际费用以供应商账单为准。</p>`);
+  const field = $("#apiKey");
+  field.dataset.after = after;
+  $("dialog").addEventListener("close", () => { field.value = ""; }, {once: true});
+}
+
+export function guidedPreview({ guide, name, sources }, prices) {
+  const { first, last, more } = guide;
+  modal("开始一节短课", `<strong>${escape(name)} · 第 ${first}–${last} 段</strong>
+    <p>DeepSeek 会标出本节重点和理由，先讲一个例子，再让你试一道题。纯背景内容可跳过。${more ? "学完可以接着学下一节。" : ""}</p>
+    <details class="saved"><summary>本次发送的原文和标注</summary>
+    ${sources.map(s => `<p><b>${escape(s.id)} · v${s.version}${pageLabel(s)}</b></p><div class="quoted">${escape(s.text)}</div>`).join("")}</details>
+    <p>只发送以上选段和教学要求，用于划重点和出首题。通常 2 次请求，含重试最多 4 次，可能收费。后续作答单独确认。</p>
+    <details class="saved"><summary id="limitLabel">本节上限 · 10 美分 / 10 次请求</summary>
+      ${budgetForm(prices)}</details>
+    <div class="actions">${button("startSection","确认发送并上课","primary","arrow")}${button("close","取消","outline")}</div>`);
+  $("#limit").min = 2;
+  const update = () => {
+    $("#limitLabel").textContent = "本节上限 · " + $("#budget").value + " 美分 / " + $("#limit").value + " 次请求";
+  };
+  $("#budget").oninput = $("#limit").oninput = update;
+}
+
+export function priorityLine(u) {
+  const name = { S:"核心必会", A:"重点掌握", B:"理解即可", C:"暂时跳过" }[u?.priority];
+  return name ? `<div class="priority-line"><strong class="priority p${escape(u.priority)}">${escape(u.priority)}</strong>
+    <b>${name}</b><span>${escape(u.reason)}</span></div>` : "";
+}
+
+export function outline(r) {
+  if (!r.outline?.length) return "";
+  return `<details class="saved" ${r.finished ? "open" : ""}><summary>本节重点与取舍</summary>
+    ${r.outline.map(u => `<p><strong>${escape(u.goal)}</strong> · ${escape(u.source_ids.join("、"))}</p>${priorityLine(u)}`).join("")}</details>`;
 }
 
 export function setup(source, configured, prices) {
@@ -76,6 +132,7 @@ export function planning(r) {
       <div class="meter">${usage(r)}</div></section></div>`;
   }
   const cards = r.units.map((unit, i) => `<div class="saved unit" data-index="${i}">
+    ${priorityLine(unit)}
     <label>学习目标 · ${escape(unit.source_ids.join("、"))}<input maxlength="300" value="${escape(unit.goal)}"></label>
     <small>${escape(unit.task)} · 前置　${escape(unit.requires.join("、") || "无")}</small>
     <div class="actions">${button("up", "上移", "", "", i)}${button("down", "下移", "", "", i)}
@@ -84,6 +141,7 @@ export function planning(r) {
     <section class="card"><div class="line"><strong>${escape(r.name)}</strong>${button("sources", "选段", "link")}</div>
     <h1>${cards ? "选择起点" : "准备一节短课"}</h1>
     <p>${cards ? "可编辑目标、调整顺序。从选中目标学到最后，每题约 3–6 分钟。前面的目标保留在「课程重点」，可单独补学。" : "从选段中找出 1–3 个练习目标，再决定从哪里开始。"}</p>
+    ${r.guide && cards ? button("beginGuided", "按推荐顺序开课", "primary", "arrow") : ""}
     ${cards || button("plan", "生成小节计划", "primary", "layers")}
     ${r.provider === "deepseek" && r.sources.length <= 6 ? `<details class="saved"><summary>我有具体问题</summary>
       <textarea id="objective" rows="2" maxlength="300" aria-label="具体问题"></textarea>${button("direct", "直接出一题", "outline")}</details>` : ""}
@@ -120,11 +178,14 @@ export function reviewPack(r) {
 
 export function confirmSend(r, cmd) {
   if (r?.provider !== "deepseek") return true;
+  // The section preview authorizes exactly the plan and first lesson in startSection.
+  if (cmd.consent && r.guide && ["plan", "beginGuided"].includes(cmd.action)) return true;
   const detail = {
-    plan: "选段正文和段号",
+    plan: "选段正文、段号和默认学习目标（优先计算机求职应用）",
+    beginGuided: "本节的第一个目标和对应选段",
     teach: "目标、问题和相关选段。复测还会附上该目标上次的题干摘要",
-    loadUnit: "当前目标、选段 " + (r.sources || []).map(s=>s.id).join("、") + " 及已见题干摘要",
-    next: r.number < r.total && "下一个目标、相关选段和已见题干摘要",
+    loadUnit: "当前目标、选段 " + (r.sources || []).map(s=>s.id).join("、") + "、已见题干摘要和上一题完成情况",
+    next: r.number < r.total && "下一个目标、相关选段、已见题干摘要和上一题完成情况，不含原答",
     submit: !["不会", "没听懂", "我不会", "不知道", "不懂", "我不知道"].includes((cmd.text || "").trim()) &&
       "本次回答、相关选段、题目与评分标准",
     question: "追问、公开题面和相关选段",

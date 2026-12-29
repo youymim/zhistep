@@ -10,7 +10,7 @@ ShowInstDetails nevershow
 !define MUI_ICON "${APPICON}"
 !define MUI_UNICON "${APPICON}"
 !define MUI_WELCOMEPAGE_TITLE "欢迎安装知阶"
-!define MUI_WELCOMEPAGE_TEXT "知阶 · 学一点，练一步。$\r$\n$\r$\n此版本使用内置模拟课堂，无需输入 API 密钥或安装 Python。安装后可以从桌面或开始菜单打开。$\r$\n$\r$\n程序仅安装到当前 Windows 账户，更新前请关闭运行中的知阶。"
+!define MUI_WELCOMEPAGE_TEXT "知阶 · 学一点，练一步。$\r$\n$\r$\n可在「模型设置」接入 DeepSeek，也可直接体验示例课。无需安装 Python。安装后可以从桌面或开始菜单打开。$\r$\n$\r$\n程序仅安装到当前 Windows 账户，更新前请关闭运行中的知阶。"
 !define MUI_WELCOMEPAGE_TITLE_3LINES
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -49,7 +49,7 @@ Section "知阶"
     CreateShortCut "$DESKTOP\知阶.lnk" "$INSTDIR\ZhiStep.exe"
     CreateShortCut "$SMPROGRAMS\知阶.lnk" "$INSTDIR\ZhiStep.exe"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhiStep" "DisplayName" "知阶 ZhiStep"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhiStep" "DisplayVersion" "0.9.0"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhiStep" "DisplayVersion" "0.10.0"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhiStep" "DisplayIcon" "$INSTDIR\ZhiStep.exe"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhiStep" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
 SectionEnd

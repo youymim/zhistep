@@ -51,7 +51,8 @@ class Script:
         self.actions.append(action)
         if action == "plan":
             goals = ["找出等待最久的请求"] if queue else ["判断缓存过期", "识别有效期边界"]
-            result = dict(units=[dict(goal=g, requires=[], source_ids=["P2"], task="给出判断并说明依据")
+            result = dict(units=[dict(goal=g, requires=[], source_ids=["P2"], task="给出判断并说明依据",
+                                      priority="A", reason="用具体请求检验处理规则。")
                                  for g in goals])
         elif action == "lesson":
             first = not data["prior_tasks"]
@@ -233,7 +234,8 @@ def blocked_lesson(browser):
         ids = [s["id"] for s in data["sources"]]
         sent.append((action,ids))
         if action == "plan":
-            result = dict(units=[dict(goal=title,requires=[],task="写一个整数",source_ids=[src])
+            result = dict(units=[dict(goal=title,requires=[],task="写一个整数",source_ids=[src],
+                                      priority="A",reason="练习基本数量关系。")
                                  for title,src in [("所需印章","P1"),("算出余额","P3")]])
         elif action == "lesson" and ids == ["P1"]:
             result = dict(blocked="missing_source",need="缺少兑换条件 <img src=x>")
