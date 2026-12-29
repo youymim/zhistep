@@ -90,6 +90,6 @@ export function confirmSend(r, cmd) {
     recheck: "相关选段、原题与原答盲评，再附原判和已保存异议复核（两次调用）",
   }[cmd.action];
   if (!detail) return true;
-  cmd.consent = confirm(`发送至 DeepSeek？\n${detail}。\n每个动作生成异常最多重试一次。本课上限 ${r.usage.limit} 次、预算 ${r.usage.budget} 美分。取消不会发送。`);
+  cmd.consent = confirm(`发送至 DeepSeek？\n${detail}。${r.sources?.some(s => s.page) ? "选段含文件页序、标题和印刷页码等标注。不会发送 PDF 文件。" : ""}\n每个动作生成异常最多重试一次。本课上限 ${r.usage.limit} 次、预算 ${r.usage.budget} 美分。取消不会发送。`);
   return cmd.consent;
 }

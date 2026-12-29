@@ -1,3 +1,4 @@
+import { findForm, pageLabel } from "./documents.js";
 import { todayCard } from "./planner.js";
 export const $ = (selector) => document.querySelector(selector);
 export const escape = (text) =>
@@ -55,7 +56,7 @@ export function home(data) {
   return `<div class="welcome"><h1>学一点，<span>练一步<svg aria-hidden="true" viewBox="0 0 120 12"><path d="M3 10Q49 -2 117 6" stroke="#ffbc37" stroke-width="5" fill="none" stroke-linecap="round"/></svg></span>。</h1></div>
  ${todayCard(data)}
  <div class="entries">
- ${entry("library", "notes", "导入一段资料", "粘贴文本或上传 TXT、Markdown")}
+ ${entry("library", "notes", "导入一段资料", "粘贴文本或选取 TXT、Markdown、PDF")}
  ${entry("examples", "book", "体验示例课", "从内置互动课程开始练习")}
  </div>
  <footer>${icon("shield")}本机保存 · 外发前确认</footer>`;
@@ -97,7 +98,7 @@ print(stock)</pre></details>
  <section class="card stack">
  <label>资料名称<input type="text" maxlength="100" placeholder="未命名资料" id="filename"></label>
  <label>原文<textarea id="material" rows="8" maxlength="200000" placeholder="在此粘贴文本或 Markdown，最多 20 万字"></textarea></label>
- <label>或从本机选择 UTF-8 文件<input type="file" id="upload" accept=".txt,.md,.markdown"></label>
+ <label>或选择 UTF-8 文本、Markdown 或文字 PDF（8 MiB、100 页以内）<input type="file" id="upload" accept=".txt,.md,.markdown,.pdf"><small id="fileProgress" role="status"></small></label>
  <div>${button("import", "保存并预览", "primary", "file")}</div>
  </section>
  ${sources.length ? `<h2>已导入资料</h2>` + sources.map((s) => `<div class="line saved">${button("source", s.name + " · v" + s.version, "", "file", s.id)}${button("deleteSource", "删除", "danger", "trash", s.id)}</div>`).join("") : ""}</div>`;
@@ -109,6 +110,7 @@ export function preview(source) {
  <p>共 ${source.spans.length} 段。字符从 0 起计，区间不含终点。</p>
  <div class="actions">${["first", "last"].map((key, i) => `<label>${i ? "至" : "从"}第 <input type="number" id="${key}" min="1" max="${source.spans.length}" value="${source[key]}"> 段</label>`).join("")}
  ${button("range", "保存范围", "outline")}${button("setup", "用选段上课", "primary", "book")}${button("sourcePoint", "加入学习计划", "outline")}${button("deleteSource", "删除", "danger", "trash", source.id)}</div>
+ ${findForm(source)}
  ${source.spans
    .map((s) => {
      let chunk = chars.slice(s.start, s.end).join("");
@@ -119,7 +121,7 @@ export function preview(source) {
        chunk = lines.slice(1, -1).join("\n");
      }
      const tag = isCode ? "pre" : s.kind == "heading" ? "h3" : "div";
-     return `<section class="snippet ${s.number >= source.first && s.number <= source.last ? "selected" : ""}" id="P${s.number}"><small>第 ${s.number} 段 · [${s.start}, ${s.end}) ${s.kind === "unclosed" ? "· 代码围栏未闭合" : ""}</small><${tag}>${escape(chunk)}</${tag}></section>`;
+     return `<section class="snippet ${s.number >= source.first && s.number <= source.last ? "selected" : ""}" id="P${s.number}"><small>第 ${s.number} 段${pageLabel(s)} · [${s.start}, ${s.end}) ${s.kind === "unclosed" ? "· 代码围栏未闭合" : ""}</small><${tag}>${escape(chunk)}</${tag}><div class="actions">${button("onlySpan","只选本段","link","",s.number)}${button("nearby","选本段及相邻段","link","",s.number)}</div></section>`;
    })
    .join("")}</div>`;
 }

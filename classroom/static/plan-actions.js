@@ -117,7 +117,7 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
       if (!(first > 0 && last <= source.spans.length && first <= last)) return alertUser("请检查选段。");
       plan = await api("planner");
       const heading = source.spans.slice(0,last).findLast(s=>s.kind === "heading");
-      const chapter = heading ? Array.from(source.original).slice(heading.start,heading.end).join("").replace(/^\s*#+/,"").trim().slice(0,160) : "";
+      const chapter = source.spans[first-1].heading || (heading ? Array.from(source.original).slice(heading.start,heading.end).join("").replace(/^\s*#+/,"").trim().slice(0,160) : "");
       create({course:source.name,chapter,source:source.id,first,last,kind:"阅读",
               title:chapter ? "解释" + chapter + "的用途" : "",stop:"说明用途并举一个例子"});
     },

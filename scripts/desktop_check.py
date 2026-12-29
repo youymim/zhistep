@@ -9,6 +9,7 @@ import tempfile
 from urllib.parse import urlparse
 
 from playwright.sync_api import expect, sync_playwright
+from pdf_fixture import check_pdf
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "build/windows/ZhiStep"
@@ -49,7 +50,7 @@ def test(browser, db, first):
         result = json.loads(worker.stdout.readline())
         if request["path"].startswith("run/") and result["data"].get("state") == "open":
             payload = json.dumps(result, ensure_ascii=False)
-            assert all(k not in payload for k in ('"private"', '"criteria"', "最终值为 41", "第一处复合"))
+            assert all(k not in payload for k in ('"private"', '"criteria"', "最终值为 17", "第一处复合"))
         return result
 
     try:
@@ -79,15 +80,17 @@ def test(browser, db, first):
 
             press("暂停")
             page.locator('[data-do="library"]').click()
-            page.locator("#material").fill("queue = 45\nqueue -= 4\nprint(queue)")
-            press("保存并预览")
+            check_pdf(page, expect)
             press("用选段上课")
             press("离线备课")
             press("生成小节计划")
             press("从这里开始")
             expect(draft).to_be_visible()
-            assert "最终值为 41" not in page.content()
-            draft.fill("打印41")
+            assert "最终值为 17" not in page.content()
+            press("出处")
+            expect(page.locator("dialog")).to_contain_text("印刷页 iii")
+            page.locator('dialog [data-do="close"]').click()
+            draft.fill("打印17")
             press("提交回答")
             expect(page.get_by_text("回答正确", exact=True)).to_be_visible()
             press("有异议")

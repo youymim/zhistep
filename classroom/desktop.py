@@ -14,6 +14,8 @@ from .engine import Invalid
 
 
 def dispatch(path, cmd=None):
+    if path == "pdf":
+        return server.pdf(server.PDFRequest.model_validate(cmd))
     if path == "action":
         return server.act(server.Command.model_validate(cmd))
     if cmd is not None:
@@ -35,7 +37,8 @@ def response(line):
         if not isinstance(message, dict) or not isinstance(message.get("id"), str):
             raise ValueError("missing id")
         ident = message["id"]
-        if len(line) > 3_000_000 or not isinstance(message.get("path"), str):
+        limit = 11_200_000 if message.get("path") == "pdf" else 3_000_000
+        if len(line) > limit or not isinstance(message.get("path"), str):
             raise ValueError("bad request")
         result = dispatch(message["path"], message.get("cmd"))
         if isinstance(result, JSONResponse):

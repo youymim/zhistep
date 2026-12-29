@@ -1,3 +1,4 @@
+import { hitsList, pageLabel, pdfPreview, selectedPages } from "./documents.js";
 import { desktop, desktopRequest, onDesktopClose } from "./desktop.js";
 import {
   $,
@@ -223,6 +224,21 @@ app.addEventListener("change", async (e) => {
   if (e.target.id !== "upload") return;
   const file = e.target.files[0];
   if (!file) return;
+  if (/\.pdf$/i.test(file.name)) {
+    const input = e.target;
+    input.disabled = true;
+    $("#fileProgress").textContent = "正在本机提取文字…";
+    try {
+      await pdfPreview(file, api, input);
+    } catch (error) {
+      if (input.isConnected) alertUser(error.message || "PDF 读取失败，请改用粘贴正文。");
+    } finally {
+      input.value = "";
+      input.disabled = false;
+      if (input.isConnected) $("#fileProgress").textContent = "";
+    }
+    return;
+  }
   try {
     if (!/\.(txt|md|markdown)$/i.test(file.name) || file.size > 800000)
       throw Error();
@@ -282,6 +298,7 @@ async function execute(cmd) {
       case "study":
       case "start":
         return navigate("run/" + result.id);
+      case "importPDF":
       case "import":
         return navigate("source/" + result.id);
       case "range":
@@ -414,6 +431,31 @@ async function act(action, value) {
         text: originalFile ?? $("#material").value,
         choice: $("#filename").value,
       });
+    case "savePDF": {
+      const pages = selectedPages();
+      if (!pages.length) return alertUser("请勾选至少一页有正文的资料。");
+      return go("importPDF",{choice:$("#pdfName").value, pages});
+    }
+    case "find": {
+      const output = $("#hits");
+      const result = await api("action",command("search",{target:source.id,text:$("#query").value,
+        first:Number($("#first").value), last:Number($("#last").value)}));
+      output.innerHTML = hitsList(result.hits);
+      return;
+    }
+    case "locate": {
+      document.querySelector(".located")?.classList.remove("located");
+      const item = document.getElementById("P"+value);
+      item.classList.add("located");
+      item.scrollIntoView({block:"center"});
+      return;
+    }
+    case "onlySpan":
+    case "nearby": {
+      const margin = action === "nearby" ? 1 : 0;
+      return go("range",{target:source.id, first:Math.max(1,Number(value)-margin),
+        last:Math.min(source.spans.length,Number(value)+margin)});
+    }
     case "source":
       return navigate("source/" + value);
     case "range":
@@ -473,7 +515,7 @@ async function act(action, value) {
           run.sources
             .map(
               (s) =>
-                `<div class="snippet selected"><b>${escape(s.id)}${s.version ? ` · v${s.version} [${s.start}, ${s.end})` : ""}</b><p class="quoted">${escape(s.text)}</p></div>`,
+                `<div class="snippet selected"><b>${escape(s.id)}${pageLabel(s)}${s.version ? ` · v${s.version} [${s.start}, ${s.end})` : ""}</b><p class="quoted">${escape(s.text)}</p></div>`,
             )
             .join(""),
       );

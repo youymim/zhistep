@@ -963,3 +963,9 @@ header:has(.outline) {
 
 .slotTools { flex: none; display: flex; flex-wrap: wrap; gap: 4px; }
 .shortest { padding: 10px 14px; background: #eff5ff; border-radius: 12px; color: #214f99; }
+
+.snippet.located { outline: 3px solid #cf8b20; outline-offset: 2px; }
+.pdfPage textarea { font-family: Consolas, monospace; white-space: pre; }
+.pdfPage label { margin-top: 10px; display: block; }
+.pdfPage [type="checkbox"] { width: auto; }
+#hits button { margin-top: 6px; }

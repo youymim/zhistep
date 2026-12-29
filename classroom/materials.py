@@ -1,14 +1,21 @@
 """A span indexes Unicode code points in the exact stored text, including line endings."""
 
+import base64
+import json
+from pathlib import Path
 import re
+import subprocess
+import sys
 
-from .engine import require
+from pydantic import BaseModel, ConfigDict, Field
+
+from .engine import Invalid, require
 
 OPEN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]|$)")
 
 
-def split_source(text):
+def split_source(text, heading_text=""):
     require(text.strip() and "\x00" not in text, "请使用有正文的 UTF-8 文本。")
     spans = []
     block = offset = 0
@@ -27,7 +34,7 @@ def split_source(text):
                 fence = None
             continue
         match = OPEN.match(line)
-        heading = HEADING.match(line)
+        heading = HEADING.match(line) or (start == 0 and heading_text and line.strip() == heading_text)
         if not line.strip() or match or heading:
             if paragraph is not None:
                 emit("paragraph", paragraph, start)
@@ -45,3 +52,70 @@ def split_source(text):
         emit("paragraph", paragraph, offset)
     require(len(spans) <= 2000, "段落太多，请分成几次导入。")
     return spans
+
+
+class Page(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    number: int = Field(ge=1, le=100)
+    printed: str = Field(default="", max_length=30)
+    heading: str = Field(default="", max_length=80)
+    text: str = Field(max_length=180_000)
+    edited: bool = False
+
+
+def assemble(pages):
+    require(pages and sum(len(p.text) for p in pages) <= 180_000, "请分批导入，正文最多 18 万字。")
+    parts, spans = [], []
+    offset = 0
+    last = 0
+    for p in pages:
+        require(p.number > last, "文件页序应当递增。")
+        last = p.number
+        require(p.text.strip(), f"文件第 {p.number} 页没有正文。请粘贴文字或取消选中。")
+        for span in split_source(p.text, p.heading.strip()):
+            span.update(number=len(spans) + 1, start=offset + span["start"], end=offset + span["end"],
+                        page=p.number, printed=p.printed.strip(), heading=p.heading.strip(), edited=p.edited)
+            spans.append(span)
+        parts.append(p.text)
+        offset += len(p.text) + 2
+    require(len(spans) <= 2000, "段落太多，请分成几次导入。")
+    return "\n\n".join(parts), spans
+
+
+def preview_pdf(encoded):
+    require(0 < len(encoded) <= 11_184_812, "请选择 8 MiB 以内的 PDF 章节。")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise Invalid("无法解码 PDF。") from None
+    require(raw.startswith(b"%PDF-") and len(raw) <= 8 * 1024**2, "文件不是有效 PDF 或超过 8 MiB。")
+    try:
+        result = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", "-m", "classroom.pdf_extract"],
+            input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            cwd=Path(__file__).resolve().parents[1], timeout=25, check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        data = json.loads(result.stdout)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        raise Invalid("PDF 解析超时或失败，请缩小范围或粘贴正文。") from None
+    require("pages" in data, data.get("error", "无法解析 PDF。"))
+    return data
+
+
+def search(source, query, first, last):
+    query = query.strip().casefold()
+    spans = source["spans"]
+    require(query and len(query) <= 80 and 1 <= first <= last <= len(spans), "请核对关键词和选段范围。")
+    number = re.fullmatch(r"#?p(\d{1,4})", query)
+    hits = []
+    for s in spans:
+        n = s["number"]
+        if number:
+            if n != int(number[1]):
+                continue
+        elif query not in source["original"][s["start"]:s["end"]].casefold() and query not in s.get("heading", "").casefold():
+            continue
+        hits.append(n)
+    hits.sort(key=lambda n: max(first-n, n-last, 0))
+    return hits

@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
+from pdf_fixture import check_pdf
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -182,6 +183,10 @@ def main():
             print("PASS correction, reveal, skip, summary, C++ pending, resume, void")
             press(page, "暂停")
             page.locator('[data-do="library"]').click()
+            check_pdf(page, expect)
+            fit(page)
+            press(page,"删除")
+            expect(page.locator("#material")).to_be_visible()
             for ext in ("md", "txt", "paste"):
                 content = (
                     "# 测试🌱\r\n正文\r\n\r\n```txt\r\n<script>alert(1)</script>\r\n\r\n"

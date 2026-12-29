@@ -18,7 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import generation, planning, providers, reflection, study
 from .engine import Invalid, present, public, require, start, transition
 from .lessons import CATALOG
-from .materials import split_source
+from .materials import Page, assemble, preview_pdf, search, split_source
 
 # Windows file associations may label .js as text/plain, which blocks ES modules.
 mimetypes.add_type("text/javascript", ".js")
@@ -43,7 +43,8 @@ async def protect(request: Request, call_next):
         ):
             return error("请从本机课堂进行操作。", 403)
         length = headers.get("content-length", "")
-        if not length.isdigit() or int(length) > 1_000_000:
+        limit = 11_200_000 if request.url.path == "/api/pdf" else 1_000_000
+        if not length.isdigit() or int(length) > limit:
             return error("内容过大，请分段导入。", 413)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
@@ -77,6 +78,7 @@ def connect():
         CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, data TEXT, touched INTEGER);
         CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, name TEXT, version INTEGER,
             original TEXT, spans TEXT, first INTEGER, last INTEGER);
+        CREATE TABLE IF NOT EXISTS source_hits(id TEXT PRIMARY KEY, hits TEXT);
         CREATE TABLE IF NOT EXISTS requests(token TEXT PRIMARY KEY, target TEXT);
     """ + generation.SCHEMA + planning.SCHEMA)
     return db
@@ -100,6 +102,7 @@ def get_source(db, target):
     row = db.execute("SELECT * FROM sources WHERE id=?", (target,)).fetchone()
     require(row, "资料已删除。")
     uid, name, version, original, spans, first, last = row
+    hits = db.execute("SELECT hits FROM source_hits WHERE id=?", (uid,)).fetchone()
     return dict(
         id=uid,
         name=name,
@@ -108,6 +111,7 @@ def get_source(db, target):
         last=last,
         original=original,
         spans=json.loads(spans),
+        lastHits=json.loads(hits[0]) if hits else None,
     )
 
 
@@ -178,6 +182,16 @@ def material(target: UUID):
         return get_source(db, str(target))
 
 
+class PDFRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    content: str = Field(max_length=11_184_812)
+
+
+@app.post("/api/pdf")
+def pdf(payload: PDFRequest):
+    return preview_pdf(payload.content)
+
+
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid")
     token: UUID
@@ -193,20 +207,24 @@ class Command(BaseModel):
     consent: bool = Field(default=False, strict=True)
     budget: int = Field(default=0, ge=0, le=100)
     limit: int = Field(default=10, ge=1, le=20)
+    pages: list[Page] = Field(default_factory=list, max_length=100)
     order: list[int] = Field(default_factory=list, max_length=3)
     goals: list[str] = Field(default_factory=list, max_length=3)
 
 
 def source_change(db, target, cmd):
-    if cmd.action == "import":
-        spans = split_source(cmd.text)
+    if cmd.action in ("import", "importPDF"):
+        if cmd.action == "importPDF":
+            original, spans = assemble(cmd.pages)
+        else:
+            original, spans = cmd.text, split_source(cmd.text)
         name = cmd.choice.strip() or "未命名资料"
         version = db.execute(
             "SELECT COALESCE(MAX(version),0)+1 FROM sources WHERE name=?", (name,)
         ).fetchone()[0]
         db.execute(
             "INSERT INTO sources VALUES (?,?,?,?,?,?,?)",
-            (target, name, version, cmd.text, dump(spans), 1, len(spans)),
+            (target, name, version, original, dump(spans), 1, len(spans)),
         )
     elif cmd.action == "range":
         item = get_source(db, target)
@@ -216,6 +234,7 @@ def source_change(db, target, cmd):
         for run in history(db):
             if run.get("sourceId") == target:
                 delete_run(db, run["id"])
+        db.execute("DELETE FROM source_hits WHERE id=?", (target,))
         db.execute("DELETE FROM sources WHERE id=?", (target,))
         planning.cleanup(db, history(db), target)
 
@@ -263,10 +282,15 @@ def act(cmd: Command):
             key = planning.update(db, history(db), cmd, get_source)
             db.execute("INSERT INTO requests VALUES(?,?)", (str(cmd.token), key))
             return {"id": key}
-        creating = cmd.action in ("start", "import", "focus")
+        if cmd.action == "search":
+            item = get_source(db, str(cmd.target))
+            hits = search(item, cmd.text, cmd.first, cmd.last)
+            db.execute("INSERT OR REPLACE INTO source_hits VALUES(?,?)", (item["id"], dump(hits)))
+            return {"hits": hits}
+        creating = cmd.action in ("start", "import", "importPDF", "focus")
         require(creating == (cmd.target is None))
         target = str(uuid4() if creating else cmd.target)
-        if cmd.action in ("import", "range", "deleteSource"):
+        if cmd.action in ("import", "importPDF", "range", "deleteSource"):
             source_change(db, target, cmd)
         else:
             require(len(cmd.text) <= 4000, "回答请控制在 4000 字内。")
