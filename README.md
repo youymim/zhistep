@@ -95,9 +95,9 @@ print(stock)
 
 ## 开发和交接
 
-在本地 Codex 打开 `youymim/zhistep` 的 Git 项目目录，日常开发使用 [main 分支](https://github.com/youymim/zhistep/tree/main)。首次克隆和后续同步见 [环境与授权](docs/环境与授权.md)。第二阶段的 [完整开发提示词](docs/phase-2.md) 与代码一起维护。新对话可直接发送以下指令。
+在本地 Codex 打开 `youymim/zhistep` 的 Git 项目目录，日常开发使用 [main 分支](https://github.com/youymim/zhistep/tree/main)。首次克隆和后续同步见 [环境与授权](docs/环境与授权.md)。[任务书](GPT-开发任务书.md) 和 [第二阶段详细要求](docs/phase-2.md) 与代码一起维护。上方体验步骤可按需查阅。需要本人操作的测试统一移到已规划功能全部开发完成后的 [最终用户验收](docs/最终用户验收.md)。新对话可直接发送以下指令。
 
-> 在本地继续开发知阶。先核对仓库及本地改动，保留未提交和未推送的工作，安全切换到 main 并同步 origin/main。读 AGENTS.md、STATUS.md、docs/phase-2.md，从第一个未完成项继续开发、测试，更新进度并推送 main，核对远程提交。未经授权不调用付费 API。
+> 在本地继续开发知阶。先核对仓库及本地改动，保留未提交和未推送的工作，安全切换到 main 并同步 origin/main。读 AGENTS.md、STATUS.md 和当前阶段任务书，从首个未完成功能继续开发并自主测试，用户试用统一留到最后。更新进度并推送 main，核对远程提交。未经授权不调用付费 API。
 
 安装脚本会运行依赖检查、原有教学检查与课堂单元测试。浏览器复测命令、结果和限制见 [阶段一验收](docs/阶段一验收.md)。新对话从 main 的 [AGENTS.md](AGENTS.md) 和 [STATUS.md](STATUS.md) 继续。
 
