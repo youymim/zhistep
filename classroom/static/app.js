@@ -16,6 +16,9 @@ import { lesson, progress, simulate, ask } from "./lesson.js";
 
 import { settings, setup, question, confirmSend, usage, reviewPack } from "./study.js";
 
+import { planningUI } from "./plan-actions.js";
+import { studyClock } from "./study-clock.js";
+
 let waiting;
 const app = $("#app"),
   notice = $("#notice");
@@ -68,7 +71,26 @@ async function api(path, cmd, keepalive = false) {
 function command(action, fields = {}) {
   return { token: crypto.randomUUID(), action, ...fields };
 }
+const clock = studyClock(
+  fields => api("action", command("clock", fields), true),
+  async () => {
+    try {
+      await flush();
+      modal("今日时间已用完", "<p>进度已保存。你可以先休息，也可以继续当前任务。</p>" +
+        button(run ? "pause" : "stopToday", "今天到这里", "primary") + button("moreTime", "继续本次学习", "outline"));
+    } catch (err) { alertUser(err.message); }
+  },
+  () => alertUser("用时记录未保存，可在学习计划中手动修正。"),
+);
+const planning = planningUI({ app, api, navigate, command, execute, clock, alertUser });
+let timedStep;
 function draw() {
+  const next = run.finished || run.paused ? null : run.id + "/" + run.number;
+  if (timedStep !== next) {
+    clock.stop();
+    timedStep = next;
+    if (next) clock.enter({target:run.id, last:Math.max(0, run.number - 1)}, run.remaining);
+  }
   $(".mode").textContent = run.provider === "deepseek" ? "DeepSeek" : "模拟教学";
   app.innerHTML = lesson(run);
   $("#tools").innerHTML =
@@ -94,7 +116,18 @@ async function route() {
   notice.hidden = true;
   const [name, id] = location.hash.slice(1).split("/");
   try {
+    await clock.stop();
+    timedStep = null;
     if (run) await flush();
+    if (name === "planner" || name === "focus") {
+      run = null;
+      $("#tools").innerHTML = button("help", "使用帮助", "", "help");
+      $(".mode").textContent = "本机计划";
+      await planning.show(name, id);
+      app.focus({ preventScroll:true });
+      window.scrollTo(0,0);
+      return;
+    }
     const isRun = name === "run" && id,
       isSource = name === "source" && id;
     const data = await api(
@@ -178,6 +211,7 @@ app.addEventListener("input", (e) => {
 onDesktopClose(async () => {
   while (busy && !waiting) await new Promise((resolve) => setTimeout(resolve, 40));
   if (waiting) await interrupt("cancel");
+  await clock.stop();
   await flush();
 });
 window.addEventListener("pagehide", () => {
@@ -222,7 +256,12 @@ async function execute(cmd) {
   const visit = page;
   try {
     if (cmd.target === run?.id && !confirmSend(run, cmd)) return;
+    if (cmd.action === "pause") {
+      await clock.stop();
+      timedStep = null;
+    }
     if (cmd.consent && cmd.action !== "probe") {
+      clock.suspend(true);
       waiting = cmd;
       close();
       alertUser("正在请求 DeepSeek，取消后仍可能计费。");
@@ -238,6 +277,8 @@ async function execute(cmd) {
         return alertUser("已校验并保存至本机数据目录的 backups 文件夹。" + result.backup);
       case "probe":
         return alertUser("连接成功，模型列表包含 deepseek-flash。");
+      case "focus":
+      case "revisit":
       case "study":
       case "start":
         return navigate("run/" + result.id);
@@ -284,9 +325,12 @@ async function execute(cmd) {
     );
   } finally {
     if (waiting === cmd) waiting = null;
+    if (cmd.consent && visit === page) clock.suspend(false);
   }
 }
 async function act(action, value) {
+  if (Object.hasOwn(planning.actions, action))
+    return planning.actions[action](value, dashboard, source);
   const go = (type, fields) => execute(command(type, fields));
   const open = (id) => {
     const item = dashboard.runs.find((r) => r.id === id);
@@ -308,10 +352,6 @@ async function act(action, value) {
       return help();
     case "examples":
       return catalog(dashboard);
-    case "continue": {
-      const current = dashboard.runs.find((r) => !r.finished);
-      return current ? open(current.id) : go("start", { choice: "python" });
-    }
     case "start":
       return go("start", { choice: value });
     case "open":

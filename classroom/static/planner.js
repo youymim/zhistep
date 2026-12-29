@@ -1,0 +1,168 @@
+import { $, button as b, escape as e, icon, modal } from "./ui.js";
+
+const levels = { S: "核心必会", A: "重点掌握", B: "理解即可", C: "暂时跳过" };
+const days = [..."一二三四五六日"];
+const select = (name, values, current) =>
+  `<select name="${name}">${values.map(([id, label]) =>
+    `<option value="${e(id)}" ${current === id ? "selected" : ""}>${e(label)}</option>`).join("")}</select>`;
+const field = (key, value, extra = "") => `<input name="${key}" value="${e(value)}" ${extra}>`;
+const number = (key, value) => field(key, value, 'type="number" min="0" max="1440" required');
+const check = (key, value, label) => `<label class="check"><input type="checkbox" name="${key}" ${value ? "checked" : ""}> ${label}</label>`;
+const badge = (level) => `<strong class="priority p${level}">${level}</strong>`;
+const tab = (page, current, label) => b("calendarTab", label, current === page ? "active" : "", "", page);
+const back = () => `<a class="back" href="#home">${icon("back")}首页</a>`;
+const point = (plan, id) => plan.points.find(p => p.id === id);
+const minutes = s => Math.round(s / 6) / 10;
+const label = p => p.course + " · " + p.title;
+
+export function todayCard(data) {
+  const day = data.today, task = day.tasks[0];
+  const current = data.runs.find(r => !r.finished);
+  const paused = current && task?.current && current.paused;
+  const left = Math.max(0, day.capacity - day.spent);
+  return `<section class="hero"><div class="hero-copy daily">
+    <div class="actions"><span class="kicker">${icon("clock")}今天还可用 ${left} 分钟</span>
+      ${b("quickTime", "调整时间", "link")}</div>
+    <h2>${e(task?.title || (left ? "今天可以停在这里" : "今天的时间已用完"))}</h2>
+    ${task ? `<div class="meta">${badge(task.level)} ${e(task.course)} · ${task.kind} · 约 ${task.minutes} 分钟</div>
+      <p class="step">${paused ? "已暂停 · " : ""}${e(task.why)}。<br>${e(task.stop)}，就可以停下。</p>`
+      : `<p class="step">${current ? "已为你保留课堂和草稿，随时可以回来。" : "没有合适的待办。可调整时间，或在计划里加入下一门课。"}</p>`}
+    <div class="actions">${task ? b("continue", "继续学习", "primary continue", "arrow") : ""}
+    ${b("calendar", "学习计划", task ? "outline" : "primary", "list")}
+    ${current && !task?.current ? b("open", "回到上次课堂", "link", "", current.id) : ""}</div>
+    </div></section>`;
+}
+
+export function quickTime(data) {
+  modal("今天有多少时间？", `<p>只调整今天。所有课程、复测和项目共用，填 0 可以休息。</p>
+    <label>今日总时间<input id="available" value="${data.today.capacity}" placeholder="今天只有 15 分钟"></label>
+    <div class="actions">${[0, 10, 15, 30, 45].map(n => b("presetTime", n + " 分钟", "outline", "", n)).join("")}</div>
+    <div class="actions">${b("saveToday", "更新今天", "primary")}</div>`);
+}
+
+function agenda(plan, index) {
+  const day = plan.days[index], times = plan.times;
+  return `<section class="card schedule">
+    <div class="line"><h2>未来七天</h2>${b("calendarTab", "调整可用时间", "link", "clock", "settings")}</div>
+    <p class="muted totals"><span>共 ${plan.capacity} 分钟</span><span>已用 ${plan.spent}</span><span>计划 ${plan.planned}</span><span>空余 ${plan.free}</span></p>
+    <div class="week">${plan.days.map((d, i) =>
+      `<button data-do="day" data-value="${i}" aria-pressed="${i === index}">
+        <span>${i ? "周" + days[d.weekday] : "今天"}</span><b>${d.day.slice(8)}</b>
+        <meter value="${d.planned + d.spent}" max="${Math.max(1,d.capacity)}"></meter>
+        <small>${d.capacity ? d.planned + "/" + d.capacity : "休息"}</small></button>`).join("")}</div>
+    <small>每日为计划 / 总分钟。今天已用时间单独扣除。</small>
+    <p class="muted">${Object.entries(plan.totals).map(([k,v])=>k+" "+v+" 分钟").join(" · ")}</p>
+    ${day.tasks.length && plan.deferred.length ? `<p class="shortest">最短路线 · 先用 ${day.tasks[0].minutes} 分钟完成「${e(day.tasks[0].title)}」的本次停点。</p>` : ""}
+    <div class="line"><h3>${day.day.slice(5)} · 计划 ${day.planned} 分钟</h3><small>余 ${day.free} 分钟</small></div>
+    ${day.tasks.map((t,i) => `<article class="slot">
+      <div>${badge(t.level)} <small>${e(t.course)} · ${t.kind} · ${t.minutes} 分钟</small>
+      <h3>${e(t.title)}</h3><p>${e(t.why)}。${e(t.stop)}。</p></div>
+      <div class="slotTools">${!index ? b("doTask", i ? "去学习" : "开始", i ? "outline" : "primary","",i) : ""}
+      ${index || t.kind === "复测" ? b("editPoint",t.kind === "复测" ? "调整复测" : "调整","link","",t.point) : ""}</div></article>`).join("") ||
+      `<p>${day.capacity ? "没有能完整放入这段时间的任务，可在课程重点中添加短任务。" : "当天不安排任务。进度会保留。"}</p>`}
+    ${plan.deferred.length ? `<details class="later"><summary>${plan.deferred.length} 项推迟或未安排</summary>
+      ${plan.deferred.map(d => `<p><b>${e(label(d))}</b><br>${e(d.reason)}</p>`).join("")}</details>` : ""}
+    </section>
+    <section class="card schedule"><div class="line"><h2>今天的记录</h2>${b("adjustTime","修正用时","link")}</div>
+    <p>有效学习 ${minutes(times.active)} 分钟 · 暂停 ${minutes(times.paused)} 分钟 · 模型等待 ${minutes(times.wait)} 分钟</p>
+    <small>只扣有效时间，不足一分钟向上取整。按近期学习时长调整预估。</small></section>`;
+}
+
+function inventory(plan) {
+  const courses = new Map();
+  for (const p of plan.points) {
+    const group = p.course + (p.chapter ? " · " + p.chapter : "");
+    if (!courses.has(group)) courses.set(group, []);
+    courses.get(group).push(p);
+  }
+  return `<section class="card schedule"><div class="line"><h2>课程重点</h2>${b("newPoint", "添加知识点", "primary", "pen")}</div>
+    <p class="muted">${Object.entries(levels).map(([l,name]) => badge(l) + " " + name).join("　")}</p>
+    ${[...courses].map(([course, items]) =>
+      `<h3 class="chapter">${e(course)}</h3>${items.map(p => `<details class="topic" data-point="${p.id}">
+        <summary>${badge(p.level)} <strong>${e(p.title)}</strong>
+        <small>${p.locked ? "已锁定 · " : ""}${p.mark ? "已自记 · " : ""}${p.skip ? "已跳过" : p.nextReview ? "复测 " + p.nextReview : p.done ? "本轮完成" : p.level === "C" ? "暂不安排" : p.estimated + " 分钟"}</small></summary>
+        <p>${e(p.stop)} · ${e(p.depth)}</p>
+        <p>${e(p.origin)} · ${e(p.location || "自定位置")} · ${p.low}–${p.high} 分钟<br>
+        ${e(p.reason)}${p.tentative ? "（暂定）" : ""}${p.quote ? `<br>岗位样本 ${p.quote.sample} 原文「${e(p.quote.quote)}」` : ""}
+        <br>前置　${e([...p.deps.map(k => point(plan,k)?.title || "已移除"), ...(p.requires || [])].join("、") || "无")}
+        <br>证据　${e(p.label)}${p.mark ? " · " + p.mark + " 自记完成" : ""}
+        ${p.related.map(k => `<br>关联　${e(label(point(plan,k)))} · ${e(point(plan,k).location)}`).join("")}</p>
+        <div class="actions">${b("editPoint", "调整重点", "outline", "", p.id)}
+        ${b("learnPoint", p.resume ? "回到课堂" : "单独补学", "link", "", p.id)}
+        ${p.evidenceRun ? b("historyPoint", "查看证据", "link", "", p.evidenceRun) : ""}
+        ${p.mark ? b("unmark","撤销自记","link","",p.id) : ""}
+        ${p.id.startsWith("own-") ? b("removePoint","移除","danger","",p.id) : ""}</div></details>`).join("")}`).join("")}</section>`;
+}
+
+function settings(plan) {
+  const prefs = plan.prefs;
+  const modes = ["求职冲刺","标准学习","深入学习"];
+  return `<section class="card schedule" id="prefs"><h2>每周可用时间</h2>
+    <p>每周重复，0 表示休息。保存后按下方设置重算今天。</p>
+    <div class="budgets">${days.map((d,i) => `<label>周${d}${number("m"+i,prefs.minutes[i])}</label>`).join("")}</div>
+    <div class="pair"><label>学习模式${select("mode",modes.map(m=>[m,m]),prefs.mode)}</label>
+    <label>求职日期（可选）${field("deadline",prefs.deadline,'type="date"')}</label></div>
+    <label>目标岗位或技能${field("goal",prefs.goal,'maxlength="150" placeholder="未确定时优先共通能力"')}</label>
+    <label>已有基础（个人备注）${field("foundation",prefs.foundation,'maxlength="250"')}</label>
+    <label>岗位描述（可选，用空行分隔）<textarea rows="4" name="jobs" maxlength="6000">${e(prefs.jobs)}</textarea></label>
+    <small>仅在本机提取职责原句并匹配关键词。单份样本不能代表行业频率。冲刺偏重岗位任务，深入学习为重点多留 3 分钟举反例，评分标准不变。</small>
+    <div class="actions">${b("savePrefs","保存并重排","primary")}</div>
+    ${plan.quotes.length ? `<h3>岗位任务候选</h3>${plan.quotes.map((q,i) =>
+      `<div class="line"><span>样本 ${q.sample} · ${e(q.quote)}</span>${b("jobPoint","加入计划","link","",i)}</div>`).join("")}` : ""}
+    </section>`;
+}
+
+export function calendar(plan, tabName="agenda", index=0) {
+  return `<div class="planning">${back()}<div class="line"><h1>学习计划</h1>${b("newPoint","添加任务","outline","pen")}</div>
+    <p class="muted">${e(plan.prefs.goal || "岗位未定，优先共通能力")} · ${plan.prefs.mode} · <span class="rangeLabel">${plan.prefs.deadline ? "截止 " + plan.prefs.deadline : "滚动七天"}</span></p>
+    <div class="tabs">${tab("agenda",tabName,"七日安排")}${tab("points",tabName,"课程重点")}${tab("settings",tabName,"时间与目标")}</div>
+    ${tabName === "settings" ? settings(plan) : tabName === "points" ? inventory(plan) : agenda(plan,index)}</div>`;
+}
+
+export function editPoint(plan, id) {
+  const p = point(plan,id), others = plan.points.filter(q => q.id !== id);
+  const matches = others.filter(q => q.title === p.title);
+  modal("调整重点", `<div class="plannerForm"><strong>${e(p.title)}</strong><p>建议 ${p.suggested} · ${e(p.reason)}</p>
+    <label>重要性${select("override",[["","跟随建议"], ...Object.entries(levels)],p.override)}</label>
+    ${check("locked",p.locked,"锁定当前等级")} ${check("skip",p.skip,"暂时跳过")}
+    <label>安排或推迟复测${field("due",p.due,'type="date"')}</label>
+    <small>留空按证据自动安排。${p.nextReview ? "当前日期 " + p.nextReview : ""}</small>
+    <details><summary>设置关键前置（${p.deps.length}）</summary>
+    ${others.map(o => check("dep-"+o.id,p.deps.includes(o.id),e(label(o)))).join("")}</details>
+    <label>共享同一能力${select("share",[["","保持独立"],...others.filter(q=>!q.share).map(q=>[q.id,label(q)])],p.share)}</label>
+    <small>${matches.length ? "发现同名目标，请核对语言和约束。" : ""}只关联确实相同的能力。关联后合并排程、共享独立证据，选「保持独立」可撤销。</small>
+    <div class="actions">${b("saveRule","保存重点","primary","",id)}${b("restorePoint","恢复建议","link","",id)}</div></div>`);
+}
+
+export function createPoint(defaults={}) {
+  modal("添加知识点", `<div class="plannerForm">
+    <div class="pair"><label>课程${field("course",defaults.course || "",'maxlength="120"')}</label>
+    <label>章节${field("chapter",defaults.chapter || "",'maxlength="160"')}</label></div>
+    <label>目标${field("title",defaults.title || "",'maxlength="300" placeholder="例如，判断何时缓存失效"')}</label>
+    <label>做到什么就停${field("stop",defaults.stop || "",'maxlength="500" placeholder="举一个命中和一个失效的例子"')}</label>
+    ${defaults.source ? `<p>已绑定第 ${defaults.first}–${defaults.last} 段</p>` : `<label>出处或约束${field("location",defaults.location || "",'maxlength="200"')}</label>`}
+    <label>任务类型${select("kind",["新课","练习","复测","项目","阅读"].map(k=>[k,k]),defaults.kind || "新课")}</label>
+    <div class="pair"><label>最短（分钟）${number("low",3)}</label><label>最长（分钟）${number("high",6)}</label></div>
+    <small>按上界排程。长任务请拆成可独立完成的小目标。</small>
+    <div class="actions">${b("savePoint","加入计划","primary")}</div></div>`);
+}
+
+export function values(scope) {
+  const fields = {};
+  for (const input of $(scope).querySelectorAll("[name]")) {
+    fields[input.name] = input.type === "number" ? input.valueAsNumber :
+      input.type === "checkbox" ? input.checked : input.value.trim();
+  }
+  return fields;
+}
+
+export function focusCard(p, task, excerpt) {
+  return `<div class="narrow planning"><a href="#planner" class="back">${icon("back")}学习计划</a>
+    <section class="card schedule">${badge(p.level)} ${e(p.course)} · ${task.minutes} 分钟
+    <h1>${e(p.title)}</h1><p>${e(task.why)}</p>
+    <h3>本次停点</h3><p>${e(task.stop)}</p>
+    ${excerpt ? `<div class="snippet quoted">${e(excerpt)}</div>` : ""}
+    <small>${task.checkpoint ? "原课堂保持不变，下次可接着学习。" : e(p.location || p.chapter) + " · 自记只表示做过，不算独立通过。"}</small>
+    <div class="actions">${task.checkpoint ? b("calendar","保留进度，回到计划","primary") : b("mark","记为完成","primary","check",p.id) + b("calendar","暂停","outline","pause")}</div>
+    </section></div>`;
+}

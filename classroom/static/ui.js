@@ -1,3 +1,4 @@
+import { todayCard } from "./planner.js";
 export const $ = (selector) => document.querySelector(selector);
 export const escape = (text) =>
   String(text).replace(
@@ -51,26 +52,8 @@ export function help() {
 }
 
 export function home(data) {
-  const current = data.runs.find((r) => !r.finished);
-  const item = current || data.courses[0];
-  const n = current?.number || 1;
-  const title = current?.title || "两个名字，一份列表";
-  const intro =
-    current?.state === "pending"
-      ? "待复核"
-      : current?.paused
-        ? "已暂停"
-        : "当前课程";
   return `<div class="welcome"><h1>学一点，<span>练一步<svg aria-hidden="true" viewBox="0 0 120 12"><path d="M3 10Q49 -2 117 6" stroke="#ffbc37" stroke-width="5" fill="none" stroke-linecap="round"/></svg></span>。</h1></div>
- <section class="hero">
- <div class="hero-copy">
- <span class="kicker">${icon("book")}${intro}</span>
- <h2>${escape(item.name)}</h2>
- <div class="meta">${icon("clock")}${escape(item.duration.split(" · ").pop())}<i></i>${icon("layers")}${item.total} 道练习</div>
- <div class="track" aria-hidden="true">${Array.from({ length: item.total }, (_, i) => `<i class="${i < n ? "active" : ""}"></i>`).join("")}</div>
- <p class="step">${current?.state === "planning" ? "待备课" : `第 ${n} 题`}<span>·</span>${escape(title)}</p>
- <button class="primary continue" data-do="continue">继续学习 ${icon("arrow")}</button>
- </div></section>
+ ${todayCard(data)}
  <div class="entries">
  ${entry("library", "notes", "导入一段资料", "粘贴文本或上传 TXT、Markdown")}
  ${entry("examples", "book", "体验示例课", "从内置互动课程开始练习")}
@@ -125,7 +108,7 @@ export function preview(source) {
  <h1>${escape(source.name)} · v${source.version}</h1>
  <p>共 ${source.spans.length} 段。字符从 0 起计，区间不含终点。</p>
  <div class="actions">${["first", "last"].map((key, i) => `<label>${i ? "至" : "从"}第 <input type="number" id="${key}" min="1" max="${source.spans.length}" value="${source[key]}"> 段</label>`).join("")}
- ${button("range", "保存范围", "outline")}${button("setup", "用选段上课", "primary", "book")}${button("deleteSource", "删除", "danger", "trash", source.id)}</div>
+ ${button("range", "保存范围", "outline")}${button("setup", "用选段上课", "primary", "book")}${button("sourcePoint", "加入学习计划", "outline")}${button("deleteSource", "删除", "danger", "trash", source.id)}</div>
  ${source.spans
    .map((s) => {
      let chunk = chars.slice(s.start, s.end).join("");

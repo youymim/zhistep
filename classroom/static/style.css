@@ -893,3 +893,73 @@ header:has(.outline) {
 .classroom {
   scroll-margin-top: 90px;
 }
+
+/* Local timetable */
+.daily { max-width: 70%; }
+.daily .continue, .daily .actions:first-child { margin-top: 0; }
+.daily .meta, .planning .line { flex-wrap: wrap; }
+.daily .outline { background: #ffffffb8; }
+.planning { max-width: 850px; margin: auto; overflow-wrap: anywhere; }
+.planning h1 { font-size: clamp(24px, 4vw, 34px); }
+.planning .muted { margin: 8px 0; color: var(--muted); }
+.planning .tabs { display: inline-flex; border-radius: 13px; background: #eaf0f9; padding: 4px; margin: 18px 0 2px; }
+.planning .tabs .active { color: var(--blue); background: white; box-shadow: 0 2px 5px #182a4b12; }
+.schedule { margin-top: 16px; }
+.schedule h2, .schedule h3 { margin: 0; }
+.schedule .chapter { margin-top: 28px; font-size: 18px; }
+.schedule p { margin: 9px 0; }
+.schedule small { color: #556681; }
+.schedule .line { width: 100%; margin: 10px 0; }
+.week, .budgets { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: 8px; margin: 20px 0 10px; }
+.week button { flex-direction: column; padding: 12px 2px; gap: 5px; border-radius: 14px; background: #f6f8fc; }
+.week button[aria-pressed="true"] { color: var(--blue); background: #edf4ff; border-color: #6396fa; }
+.week b { font-size: 21px; }
+.week meter { display:block; width: 75%; height: 10px; }
+.week meter::-webkit-meter-bar { background: #d9e4f5; border: 0; }
+.week meter::-webkit-meter-optimum-value { background: #3272ed; }
+.slot { display:flex; gap: 12px; align-items:center; justify-content:space-between; border-top: 1px solid var(--line); padding: 20px 0 14px; }
+.slot h3 { font-size: 18px; margin-top: 6px; }
+.slot p { color: #465a76; font-size: 15px; margin-bottom: 0; }
+.slot button, .schedule .line button { flex: none; }
+.priority { display:inline-grid; place-items:center; width:24px; height:24px; border-radius:7px; font-size:14px; font-weight:700; }
+.pS { color:#9a4a0a; background:#ffebca; }
+.pA { color:#1c53c3; background:#dceaff; }
+.pB { color:#086448; background:#d6f4e6; }
+.pC { color:#485b78; background:#eaeff6; }
+.topic, .later { border-top:1px solid var(--line); margin-top:14px; padding-top:14px; }
+.topic summary { display: grid; grid-template-columns: auto 1fr auto; align-items:center; gap:10px; }
+.topic summary::after { content:""; }
+.topic summary small::after { content:" ﹀"; }
+.topic[open] summary small::after { content:" ︿"; }
+.topic p { color:#455877; }
+.plannerForm { display:grid; gap: 12px; margin-top: 18px; }
+.plannerForm details { max-height: 240px; overflow: auto; }
+.plannerForm > *, .pair > *, .budgets > * { min-width:0; }
+.pair { display:grid; grid-template-columns: 1fr 1fr; gap:12px; }
+.plannerForm select, .schedule select { display:block; width:100%; border: 1px solid #bccce0; border-radius:11px; color:var(--ink); background:#fbfcff; padding:12px; margin:8px 0; font:inherit; font-weight:400; }
+.plannerForm .check { display:block; font-weight:400; }
+.plannerForm .check input { margin:6px; width:18px; height:18px; display:inline; vertical-align:middle; }
+.budgets input[type=number], .pair input[type=number] { width:100%; padding:10px 4px; }
+@media(max-width:700px) {
+  .daily { max-width:100%; }
+  .week { gap: 2px; }
+  .week button { border-radius: 8px; font-size: 12px; }
+  .week small { font-size: 11px; overflow-wrap:anywhere; }
+  .budgets { grid-template-columns: repeat(4,1fr); }
+  .topic summary { grid-template-columns: auto 1fr; gap: 4px 10px; }
+  .topic summary small { grid-column:2; }
+  .planning .tabs button { padding:7px; font-size:14px; }
+  .schedule .slot { align-items:flex-start; flex-wrap:wrap; }
+  .pair { grid-template-columns: 1fr; }
+}
+
+.daily .step { margin-top: 12px; line-height: 1.8; }
+.totals { display: flex; gap: 6px 18px; flex-wrap: wrap; }
+.rangeLabel, .totals span { white-space: nowrap; }
+@media(max-width:480px) {
+  .totals { display:grid; grid-template-columns: 1fr 1fr; }
+  .schedule .line h3 { font-size: 16px; }
+}
+
+.slotTools { flex: none; display: flex; flex-wrap: wrap; gap: 4px; }
+.shortest { padding: 10px 14px; background: #eff5ff; border-radius: 12px; color: #214f99; }

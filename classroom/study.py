@@ -26,6 +26,18 @@ def prepare(source, cmd):
                 steps=[], units=[], keys=[], revision=0, paused=False, finished=False)
 
 
+def revisit(old, cmd):
+    unit = old["units"][cmd.first]
+    require(old["provider"] == "offline" or cmd.budget > 0, "请为新一轮复测设置预算。")
+    # A fresh review is scoped to one target, even when its original course had several.
+    prior = [s["lesson"]["item"]["public"]["exercise"][:300]
+             for s in old["steps"][cmd.first:cmd.first + 1]]
+    return dict(course="material", name=old["name"], sourceId=old["sourceId"],
+                sources=related(old, unit["source_ids"]), provider=old["provider"],
+                budget=cmd.budget, limit=cmd.limit, duration=old["duration"], prior=prior, reviewGoal=unit["goal"],
+                steps=[], units=[unit], keys=[], revision=0, paused=False, finished=False)
+
+
 def related(run, ids):
     return [s for s in run["sources"] if s["id"] in ids]
 
@@ -35,6 +47,8 @@ def teach(run, previous, ask):
     sources = related(run, unit["source_ids"])
     data = dict(unit=unit, level="初学", mode="teach", sources=sources, gap="",
                 prior_tasks=[s["lesson"]["item"]["public"]["exercise"][:160] for s in run["steps"]])
+    if run.get("prior") and unit["goal"] == run.get("reviewGoal"):
+        data.update(mode="review", prior_tasks=run["prior"])
     item = ask("lesson", data)
     exercise = item["public"]["exercise"]
     key = sha256(exercise.encode()).hexdigest()

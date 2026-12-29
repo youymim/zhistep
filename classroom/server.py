@@ -15,8 +15,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import generation, providers, study
-from .engine import Invalid, public, require, start, transition
+from . import generation, planning, providers, study
+from .engine import Invalid, present, public, require, start, transition
 from .lessons import CATALOG
 from .materials import split_source
 
@@ -78,7 +78,7 @@ def connect():
         CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, name TEXT, version INTEGER,
             original TEXT, spans TEXT, first INTEGER, last INTEGER);
         CREATE TABLE IF NOT EXISTS requests(token TEXT PRIMARY KEY, target TEXT);
-    """ + generation.SCHEMA)
+    """ + generation.SCHEMA + planning.SCHEMA)
     return db
 
 
@@ -118,7 +118,8 @@ def home():
             dict(key=k, name=n, total=len(keys), duration=t) for k, (n, keys, t) in CATALOG.items()
         ]
         runs = []
-        for run in history(db):
+        previous = history(db)
+        for run in previous:
             data = public(run)
             runs.append(
                 {
@@ -142,7 +143,16 @@ def home():
             dict(id=uid, name=name, version=v)
             for uid, name, v in db.execute("SELECT id,name,version FROM sources ORDER BY rowid DESC")
         ]
-        return dict(courses=courses, runs=runs, sources=sources, configured=providers.configured())
+        plan = planning.view(db, previous)
+        today = plan["days"][0]
+        return dict(courses=courses, runs=runs, sources=sources, configured=providers.configured(),
+                    today=today, custom=plan["custom"], planRevision=plan["revision"])
+
+
+@app.get("/api/planner")
+def planner_view():
+    with closing(connect()) as db:
+        return planning.view(db, history(db))
 
 
 @app.get("/api/run/{target}")
@@ -150,6 +160,9 @@ def classroom(target: UUID):
     with closing(connect()) as db:
         run = get_run(db, str(target))
         data = public(run, history(db) if run["course"] == "review" else ())
+        _, preferences = planning.read(db)
+        days, times, _ = planning.periods(db, preferences, datetime.now().date().isoformat())
+        data["remaining"] = max(0, days[0]["capacity"] * 60 - times["active"])
         if run["course"] == "material":
             data["usage"] = generation.usage(db, run)
         return data
@@ -198,12 +211,14 @@ def source_change(db, target, cmd):
             if run.get("sourceId") == target:
                 delete_run(db, run["id"])
         db.execute("DELETE FROM sources WHERE id=?", (target,))
+        planning.cleanup(db, history(db), target)
 
 
 def delete_run(db, target):
     for table in ("calls", "requests"):
         db.execute(f"DELETE FROM {table} WHERE target=?", (target,))
     db.execute("DELETE FROM runs WHERE id=?", (target,))
+    db.execute("DELETE FROM study_time WHERE owner=?", (target,))
 
 
 def backup(cmd):
@@ -234,14 +249,34 @@ def act(cmd: Command):
         saved = db.execute("SELECT target FROM requests WHERE token=?", (str(cmd.token),)).fetchone()
         if saved:
             return {"id": saved[0]}
-        creating = cmd.action in ("start", "import")
+        if cmd.action == "clock":
+            planning.log_time(db, cmd, get_run(db, str(cmd.target)) if cmd.target else None)
+            return {"id": str(cmd.token)}
+        if cmd.action in ("preferences", "today", "adjustTime", "addPoint", "pointRule",
+                          "restorePoint", "markPoint", "removePoint"):
+            key = planning.update(db, history(db), cmd, get_source)
+            db.execute("INSERT INTO requests VALUES(?,?)", (str(cmd.token), key))
+            return {"id": key}
+        creating = cmd.action in ("start", "import", "focus")
         require(creating == (cmd.target is None))
         target = str(uuid4() if creating else cmd.target)
         if cmd.action in ("import", "range", "deleteSource"):
             source_change(db, target, cmd)
         else:
             require(len(cmd.text) <= 4000, "回答请控制在 4000 字内。")
-            if cmd.action == "study":
+            if cmd.action == "focus":
+                require(cmd.choice in planning.DEFAULTS)
+                course = planning.DEFAULTS[cmd.choice][0]
+                previous = history(db)
+                run = start(course, previous)
+                run.update(id=target, keys=[cmd.choice], steps=[], duration="约 3–6 分钟")
+                present(run, previous)
+            elif cmd.action == "revisit":
+                old = get_run(db, target)
+                require(old["course"] == "material" and 0 <= cmd.first < len(old["units"]))
+                run = study.revisit(old, cmd)
+                target = run["id"] = str(uuid4())
+            elif cmd.action == "study":
                 run = study.prepare(get_source(db, target), cmd)
                 target = run["id"] = str(uuid4())
             elif cmd.action == "start":
@@ -272,7 +307,9 @@ def act(cmd: Command):
                     run["revision"] += 1
             if cmd.action == "delete":
                 delete_run(db, target)
+                planning.cleanup(db, history(db))
             else:
+                planning.observe(db, run, cmd)
                 db.execute(
                     "INSERT OR REPLACE INTO runs VALUES(?,?,(SELECT COALESCE(MAX(touched),0)+1 FROM runs))",
                     (target, dump(run)),

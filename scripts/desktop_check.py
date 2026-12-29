@@ -57,6 +57,12 @@ def test(browser, db, first):
         page.add_init_script(SHIM)
         page.expose_function("rpc", invoke)
         page.goto(ORIGIN + "/index.html")
+        if first:
+            page.get_by_role("button", name="学习计划", exact=True).click()
+            expect(page.locator(".week button")).to_have_count(7)
+            page.get_by_role("button", name="课程重点", exact=True).click()
+            expect(page.locator('[data-point="append"] .priority')).to_have_text("S")
+            page.locator(".back").click()
         page.get_by_role("button", name="继续学习").click()
         draft = page.locator("#draft")
         expect(draft).to_be_visible()

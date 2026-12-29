@@ -1,18 +1,18 @@
-# 知阶桌面版 0.2.0 · Windows x64
+# 知阶桌面版 0.3.0 · Windows x64
 
 这是本机单用户课堂的独立桌面窗口。安装包自带 CPython 和依赖，学习时无需运行命令、打开浏览器或启动网页服务。桌面版与网页端共用课堂界面和教学规则，默认离线，资料课可[配置 DeepSeek](环境与授权.md)。
 
 ## 安装或免安装
 
-- 安装版。运行 ZhiStep-0.2.0-Windows-x64-Setup.exe。安装到当前用户的应用目录，创建桌面和开始菜单快捷方式。以后双击「知阶」。关闭主窗口会请求保存答题草稿并停止课堂进程。若出现保存警告，选择暂不退出可返回检查。
-- 免安装版。把 ZhiStep-0.2.0-Windows-x64-Portable.zip 完整解压到固定文件夹，打开 ZhiStep.exe。请保留同目录的 DLL、ui、runtime。安装版和免安装版共用同一份学习数据。
+- 安装版。运行 ZhiStep-0.3.0-Windows-x64-Setup.exe。安装到当前用户的应用目录，创建桌面和开始菜单快捷方式。以后双击「知阶」。关闭主窗口会请求保存答题草稿并停止课堂进程。若出现保存警告，选择暂不退出可返回检查。
+- 免安装版。把 ZhiStep-0.3.0-Windows-x64-Portable.zip 完整解压到固定文件夹，打开 ZhiStep.exe。请保留同目录的 DLL、ui、runtime。安装版和免安装版共用同一份学习数据。
 - 环境。面向 64 位 Windows 10/11，依赖 .NET Framework 4.8 或以上和 [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download)。Windows 11 通常已带 WebView2。缺少运行时请按提示从微软安装。
 - 这一版没有代码签名，Windows 可能显示发布者未知。仅使用来源可信的文件，勿关闭系统安全保护。可用 PowerShell 的 Get-FileHash 对照下方 SHA-256。
 - 安装包和便携包为单独交付的构建产物。GitHub 的 Download ZIP 仅含源码，启动知阶.bat 继续作为网页版入口。
 
 ## 升级和备份
 
-升级前退出知阶并复制 `%LOCALAPPDATA%\ZhiStep\data` 到私有备份位置。已有 0.2.0 时也可以先在「使用帮助」里点「备份本机数据」。然后运行新版安装包，或把便携包解压到新文件夹。启动时保留原课堂并新增用量表。恢复备份前先退出，另存现有数据目录，复制所选备份到空 data 目录，命名为 classroom.sqlite3。备份含原文和作答，需单独保管及清除。
+升级前退出知阶并复制 `%LOCALAPPDATA%\ZhiStep\data` 到私有备份位置。已有 0.2.0 或后续版本时也可以先在「使用帮助」里点「备份本机数据」。然后运行新版安装包，或把便携包解压到新文件夹。启动时保留原课堂并按需新增计划和用时表。恢复备份前先退出，另存现有数据目录，复制所选备份到空 data 目录，命名为 classroom.sqlite3。备份含原文和作答，需单独保管及清除。
 
 ## 学习记录
 
@@ -22,7 +22,7 @@
 
 ## 开发和再构建
 
-- 外壳在 desktop/windows/ZhiStep.cs，使用 WinForms 与 WebView2。虚拟域名 zhistep.example 映射到随包静态资源，限制外部导航和弹窗。没有 HTTP 监听器。桌面请求经 classroom/static/desktop.js、WebView2 消息和进程标准输入输出进入 classroom/desktop.py。只允许 home、run、source、action 四个入口。
+- 外壳在 desktop/windows/ZhiStep.cs，使用 WinForms 与 WebView2。虚拟域名 zhistep.example 映射到随包静态资源，限制外部导航和弹窗。没有 HTTP 监听器。桌面请求经 classroom/static/desktop.js、WebView2 消息和进程标准输入输出进入 classroom/desktop.py。只允许 home、run、source、planner、action 五个入口。
 - 依赖锁定为 Windows x64 CPython 3.12.10 嵌入版，WebView2 SDK 1.0.3650.58，.NET Framework 4.8 参考程序集 1.0.3，Roslyn 4.12.0。Windows wheel 的散列保存在 desktop/windows/wheels.sha256。修改 requirements.lock 后重新下载并核验 Windows wheel，审查同步更新清单。
 - 下面的命令用于开发。构建机需 Python 3.12、dotnet 8 运行时、ImageMagick 7 的 magick、NSIS 3.11 的 makensis，并使其可从 PATH 运行。首次构建需要访问 python.org、NuGet 和 PyPI。只从审查过的干净工作区构建。开发时不要向 classroom、examples、schemas、prompts 中放入个人数据。
 - 构建产物位于 dist。脚本会重建 build/windows/ZhiStep。测试用户无需安装任何构建工具。
@@ -34,6 +34,7 @@ python3.12 scripts/setup.py
 .venv/bin/python desktop/windows/build.py
 .venv/bin/python scripts/desktop_check.py
 .venv/bin/python scripts/browser_check.py
+.venv/bin/python scripts/planning_check.py
 .venv/bin/python scripts/controlled_check.py
 ```
 
@@ -44,17 +45,18 @@ Windows 下在项目根目录复用已有环境。构建前确认打包目录没
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 .\.venv\Scripts\python.exe desktop/windows/build.py
 .\.venv\Scripts\python.exe scripts/browser_check.py
+.\.venv\Scripts\python.exe scripts/planning_check.py
 .\.venv\Scripts\python.exe scripts/desktop_check.py
 .\.venv\Scripts\python.exe scripts/controlled_check.py
 ```
 
 ## 验证范围
 
-Windows x64 环境使用已校验的依赖、ImageMagick 7 和 NSIS 3.11 构建。安装包解出的 730 个应用文件与便携包、构建目录逐一相同。桌面测试在 Windows 上直接运行打包的嵌入式 Python，Chromium 模拟 WebView2 消息，覆盖启动、关闭前草稿、重开、批改、资料备课与异议建议。未实测安装、卸载、快捷方式、原生 WebView2 窗口或真实模型。安装包未签名。
+Windows x64 环境使用已校验的依赖、ImageMagick 7 和 NSIS 3.11 构建。安装包解出的 738 个应用文件与便携包、构建目录逐一相同。桌面测试在 Windows 上直接运行打包的嵌入式 Python，Chromium 模拟 WebView2 消息，覆盖启动、七日安排、课程重点、关闭前草稿、重开、批改、资料备课与异议建议。未实测安装、卸载、快捷方式、原生 WebView2 窗口或真实模型。安装包未签名。
 
 本次构建 SHA-256
 
 ```text
-292615004d752b001b8c276a27c07b89b1b815dae51934dedd5d680ede221abc  ZhiStep-0.2.0-Windows-x64-Setup.exe
-527129b442a04b06edd82064d25a5097f8d721955be69ea57271f90b2ee70b97  ZhiStep-0.2.0-Windows-x64-Portable.zip
+254cac980688e4fad4bbc5bb4263b6b2b65418e5e354d0325dc6ed47d2b08fd4  ZhiStep-0.3.0-Windows-x64-Setup.exe
+cc1c750656e568018854302cb8526d4665063e045af47bbdb04fa1776f1369d9  ZhiStep-0.3.0-Windows-x64-Portable.zip
 ```

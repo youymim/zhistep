@@ -18,6 +18,8 @@ def dispatch(path, cmd=None):
         return server.act(server.Command.model_validate(cmd))
     if cmd is not None:
         raise ValueError("unexpected command")
+    if path == "planner":
+        return server.planner_view()
     if path == "home":
         return server.home()
     kind, _, raw = path.partition("/")

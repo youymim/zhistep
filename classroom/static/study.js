@@ -82,7 +82,7 @@ export function confirmSend(r, cmd) {
   if (r?.provider !== "deepseek") return true;
   const detail = {
     plan: "选段正文和段号",
-    teach: "目标、问题和相关选段",
+    teach: "目标、问题和相关选段。复测还会附上该目标上次的题干摘要",
     next: r.number < r.total && "下一个目标、相关选段和已见题干摘要",
     submit: !["不会", "没听懂", "我不会", "不知道", "不懂", "我不知道"].includes((cmd.text || "").trim()) &&
       "本次回答、相关选段、题目与评分标准",
