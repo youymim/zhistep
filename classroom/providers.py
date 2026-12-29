@@ -34,10 +34,14 @@ class TransportError(Invalid):
 class DeepSeekProvider:
     model = MODEL
 
+    def __init__(self, max_output=MAX_OUTPUT, timeout=TIMEOUT):
+        self.max_output = max_output
+        self.timeout = timeout
+
     def request(self, payload=None):
         require(configured(), "请在系统环境变量中配置 DeepSeek，再重新启动知阶。")
         # A fixed HTTPS origin, no redirects, proxies, or logging of server bodies.
-        conn = HTTPSConnection("api.deepseek.com", timeout=TIMEOUT)
+        conn = HTTPSConnection("api.deepseek.com", timeout=self.timeout)
         headers = {"Authorization": "Bearer " + os.environ["DEEPSEEK_API_KEY"].strip(),
                    "Content-Type": "application/json"}
         try:
@@ -65,12 +69,12 @@ class DeepSeekProvider:
                                                  for m in models), "连接成功，但模型不可用。")
 
     def complete(self, action, messages):
-        data = self.request(dict(model=MODEL, messages=messages, max_tokens=MAX_OUTPUT,
+        data = self.request(dict(model=MODEL, messages=messages, max_tokens=self.max_output,
                                  thinking={"type": "disabled"}, response_format={"type": "json_object"}))
         try:
             row = data["choices"][0]
             tokens = data["usage"]["prompt_tokens"], data["usage"]["completion_tokens"]
-            require(all(type(t) is int and t >= 0 for t in tokens) and tokens[0] > 0,
+            require(all(type(t) is int and 0 <= t <= 1_000_000_000 for t in tokens) and tokens[0] > 0,
                     "用量异常，可能已产生费用，请核对账单。")
             return Reply(row["message"]["content"], row["finish_reason"], tokens)
         except (KeyError, TypeError, IndexError):

@@ -39,6 +39,8 @@ class Script:
 
     def request(self, payload=None):
         assert payload and payload["response_format"]["type"] == "json_object"
+        assert payload["max_tokens"] == (980 if len(self.actions) >= 4 and
+                                         self.actions[:4] == ["plan","lesson","grade","grade"] else 1200)
         system, user = payload["messages"]
         action = system["content"].split("动作 ")[1].split("。")[0]
         data = json.loads(user["content"])
@@ -126,7 +128,11 @@ def exercise(browser, script, material):
     page.locator("#first").fill("2")
     page.locator("#last").fill("2")
     press(page, "用选段上课")
-    page.locator("#budget").fill("20")
+    page.locator("#budget").fill("1")
+    page.get_by_text("输出、超时与提醒",exact=True).click()
+    page.locator("#warnAt").fill("1")
+    page.locator("#maxOutput").fill("1200")
+    page.locator("#timeout").fill("10")
     press(page, "创建 DeepSeek 课堂")
     expect(page.get_by_text("准备一节短课", exact=True)).to_be_visible()
     page.once("dialog", lambda d: d.dismiss())
@@ -140,6 +146,8 @@ def exercise(browser, script, material):
     expect(draft).to_be_visible()
     print(f"Scripted plan + lesson {monotonic() - start:.2f}s")
     assert script.actions == ["plan", "lesson"]
+    expect(page.locator(".meter")).to_contain_text("预算提醒")
+    expect(page.locator(".meter")).to_contain_text("超时 10 秒")
     fit(page)
     if material == FIFO:
         draft.fill("中间那个吧")
@@ -181,6 +189,8 @@ def exercise(browser, script, material):
             expect(page.locator(".daily")).to_contain_text("复测")
             press(page, "继续学习")
             page.locator("#reviewBudget").fill("10")
+            page.get_by_text("输出、超时与提醒",exact=True).click()
+            page.locator("#maxOutput").fill("980")
             press(page, "创建复测课堂")
             expect(page.locator('[data-do="sources"]')).to_have_count(0)
             expect(page.locator(".unit")).to_have_count(0)

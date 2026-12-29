@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import generation, planning, providers, reflection, study
+from . import generation, planning, pricing, providers, reflection, study
 from .engine import Invalid, present, public, require, start, transition
 from .lessons import CATALOG
 from .materials import Page, assemble, preview_pdf, search, split_source
@@ -149,7 +149,7 @@ def home():
         ]
         plan = planning.view(db, previous)
         today = plan["days"][0]
-        return dict(courses=courses, runs=runs, sources=sources, configured=providers.configured(),
+        return dict(courses=courses, runs=runs, sources=sources, configured=providers.configured(), prices=pricing.rates(DB.parent),
                     today=today, custom=plan["custom"], planRevision=plan["revision"])
 
 
@@ -159,6 +159,7 @@ def planner_view():
         runs = history(db)
         plan = planning.view(db, runs)
         _, data = planning.read(db)
+        plan["prices"] = pricing.rates(DB.parent)
         plan["recap"] = reflection.recap(runs, plan["today"], data.get("skipWeek"))
         return plan
 
@@ -207,6 +208,9 @@ class Command(BaseModel):
     consent: bool = Field(default=False, strict=True)
     budget: int = Field(default=0, ge=0, le=100)
     limit: int = Field(default=10, ge=1, le=20)
+    maxOutput: int = Field(default=providers.MAX_OUTPUT, ge=256, le=4096, strict=True)
+    timeout: int = Field(default=providers.TIMEOUT, ge=5, le=60, strict=True)
+    warnAt: int = Field(default=80, ge=1, le=100, strict=True)
     pages: list[Page] = Field(default_factory=list, max_length=100)
     order: list[int] = Field(default_factory=list, max_length=3)
     goals: list[str] = Field(default_factory=list, max_length=3)
@@ -339,6 +343,8 @@ def act(cmd: Command):
                         history(db) if cmd.action == "next" else (),
                     )
                     run["revision"] += 1
+            if cmd.action in ("study", "revisit"):
+                pricing.attach(run, cmd, DB.parent)
             if cmd.action == "delete":
                 delete_run(db, target)
                 planning.cleanup(db, history(db))

@@ -15,7 +15,7 @@ import {
 } from "./ui.js";
 import { lesson, progress, simulate, ask } from "./lesson.js";
 
-import { settings, setup, question, confirmSend, usage, reviewPack } from "./study.js";
+import { limits, settings, setup, question, confirmSend, usage, reviewPack } from "./study.js";
 
 import { planningUI } from "./plan-actions.js";
 import { studyClock } from "./study-clock.js";
@@ -383,21 +383,23 @@ async function act(action, value) {
       if (confirm("将所有课堂和资料复制到本机备份目录？删除原记录不会同时删除备份。")) return go("backup");
       return;
     case "settings":
-      return settings(dashboard.configured);
+      return settings(dashboard.configured, dashboard.prices);
     case "probe":
       if (confirm("使用本机密钥向 DeepSeek 查询模型列表？不发送学习数据。"))
         return go("probe", { consent: true });
       return;
     case "setup":
-      return setup(source, dashboard.configured);
+      return setup(source, dashboard.configured, dashboard.prices);
     case "offline":
-    case "deepseek":
+    case "deepseek": {
+      const billing = action === "offline" ? {} : limits();
+      if (!billing) return;
       return go("study", {
         target: source.id, choice: action,
         first: Number($("#first").value), last: Number($("#last").value),
-        budget: action === "offline" ? 0 : Number($("#budget").value),
-        limit: action === "offline" ? 10 : Number($("#limit").value),
+        ...billing,
       });
+    }
     case "up":
     case "down": {
       const unit = document.querySelector('.unit[data-index="' + value + '"]');

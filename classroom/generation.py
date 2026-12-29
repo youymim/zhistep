@@ -6,11 +6,8 @@ from hashlib import sha256
 from jsonschema import ValidationError
 from contracts import messages, validate
 from .engine import Invalid, require
-from .providers import DeepSeekProvider, FakeProvider, MAX_OUTPUT, TIMEOUT, TransportError
-
-# Tenths of a micro-dollar per token. Peak, cache miss, 2026-12-29.
-INPUT_RATE, OUTPUT_RATE = 3, 12
-CENT = 100_000
+from .pricing import CENT, estimate, limits
+from .providers import DeepSeekProvider, FakeProvider, MODEL, TransportError
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS calls(
@@ -25,9 +22,16 @@ CREATE INDEX IF NOT EXISTS calls_target ON calls(target);
 def usage(db, run):
     rows = db.execute("""SELECT action,model,prompt,retry,ms,status,input,output,reserved
                          FROM calls WHERE target=? ORDER BY rowid""", (run["id"],)).fetchall()
-    return dict(limit=run["limit"], budget=run["budget"], reserved=sum(r[-1] for r in rows) / CENT,
+    options = limits(run)
+    remote = run["provider"] == "deepseek"
+    known = remote and options["prices"] and all(row[1] == MODEL for row in rows)
+    total = sum(row[-1] for row in rows)
+    return dict(**options, limit=run["limit"], budget=run["budget"],
+                reserved=total / CENT if known else None,
+                warning=bool(known and total * 100 >= run["budget"] * CENT * options["warnAt"]),
                 calls=[dict(action=a, model=m, prompt=p, retry=r, ms=t, status=s,
-                            input=i, output=o) for a, m, p, r, t, s, i, o, _ in rows])
+                            input=i, output=o, cost=amount / CENT if known else None)
+                       for a, m, p, r, t, s, i, o, amount in rows])
 
 
 def check_revision(db, run):
@@ -39,7 +43,9 @@ def check_revision(db, run):
 class Generation:
     def __init__(self, db, run, cmd):
         self.db, self.run, self.cmd = db, run, cmd
-        self.provider = DeepSeekProvider() if run["provider"] == "deepseek" else FakeProvider()
+        self.options = limits(run)
+        self.provider = (DeepSeekProvider(self.options["maxOutput"], self.options["timeout"])
+                         if run["provider"] == "deepseek" else FakeProvider())
         self.seq = 0
 
     def reserve(self, action, prompt, retry):
@@ -49,7 +55,9 @@ class Generation:
             require(cmd.consent, "请先确认本次外发内容及费用。")
         # Budget assuming at most one input token per UTF-8 byte plus framing.
         size = sum(len(m["content"].encode()) for m in prompt) + 512
-        charge = size * INPUT_RATE + MAX_OUTPUT * OUTPUT_RATE if remote else 0
+        if remote:
+            require(self.options["prices"], "费率未知，只显示用量，已暂停新的计费请求。")
+        charge = estimate(self.options["prices"], size, self.options["maxOutput"]) if remote else 0
         version = sha256(prompt[0]["content"].encode()).hexdigest()[:12]
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -59,11 +67,15 @@ class Generation:
                         "该请求已处理，请刷新核对用量。")
             require(not db.execute("""SELECT 1 FROM calls WHERE target=? AND revision=?
                 AND status='waiting' AND started>?""", (run["id"], run["revision"],
-                                                       time.time() - TIMEOUT - 10)).fetchone(),
+                                                       time.time() - self.options["timeout"] - 10)).fetchone(),
                     "已有生成任务，请稍候。")
-            count, total = db.execute("SELECT COUNT(*),COALESCE(SUM(reserved),0) FROM calls WHERE target=?",
-                                      (run["id"],)).fetchone()
+            count, total, unknown = db.execute(
+                "SELECT COUNT(*),COALESCE(SUM(reserved),0),SUM(model!=?) FROM calls WHERE target=?",
+                (MODEL, run["id"])).fetchone()
             if remote:
+                require(not unknown, "历史模型费率未知，已暂停新的计费请求。")
+                if cmd.action == "recheck" and action == "grade":
+                    require(count + 2 <= run["limit"], "复核至少需要两次请求。剩余次数不足，可在本机复核。")
                 require(count < run["limit"], "本课请求已达上限，仍可看提示、例解或暂停。")
                 require(total + charge <= run["budget"] * CENT, "本课剩余预算不足，已停止调用。")
             self.seq += 1
@@ -104,7 +116,7 @@ class Generation:
                     raise Invalid("两次生成均未通过完整性或引用检查，已保留原进度。") from None
             finally:
                 ms = round((time.monotonic() - started) * 1000)
-                amount = tokens[0] * INPUT_RATE + tokens[1] * OUTPUT_RATE if tokens else None
+                amount = estimate(self.options["prices"], *tokens) if tokens else None
                 with self.db:
                     self.db.execute("""UPDATE calls SET status=?,ms=?,input=?,output=?,
                         reserved=COALESCE(?,reserved) WHERE token=? AND seq=?""",

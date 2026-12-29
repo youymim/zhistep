@@ -1,14 +1,44 @@
 import { $, button, modal, escape, icon } from "./ui.js";
 
-export function settings(configured) {
+function rateText(prices) {
+  return prices ? `本机估算费率 · 每百万输入 ${escape(prices.input)} 美元，输出 ${escape(prices.output)} 美元`
+    : "费率未知，仅显示用量。请核对数据目录中的 rates.json。";
+}
+
+export function budgetForm(prices, budgetId="budget") {
+  return `<p>${rateText(prices)}。实际费用以供应商账单为准。</p>
+    <div class="actions"><label>预算（美分）<input type="number" id="${budgetId}" min="1" max="100" placeholder="1–100" required></label>
+      <label>请求上限<input type="number" id="limit" min="1" max="20" value="10" required></label></div>
+    <details class="saved"><summary>输出、超时与提醒</summary>
+      <label>每次最多输出（tokens）<input id="maxOutput" type="number" min="256" max="4096" value="1800" required></label>
+      <label>网络超时（秒）<input id="timeout" type="number" min="5" max="60" value="25" required></label>
+      <label>已用及预留达到预算的百分之几时提醒<input id="warnAt" type="number" min="1" max="100" value="80" required></label>
+      <small>过小的输出上限可能导致截断。重试与复核都会计入本课用量。</small></details>`;
+}
+
+export function limits(budgetId="budget") {
+  const fields = {};
+  for (const id of [budgetId,"limit","maxOutput","timeout","warnAt"]) {
+    const field = $("#" + id);
+    if (!field.checkValidity()) {
+      if (field.closest("details")) field.closest("details").open = true;
+      field.reportValidity();
+      return null;
+    }
+    fields[id === budgetId ? "budget" : id] = field.valueAsNumber;
+  }
+  return fields;
+}
+
+export function settings(configured, prices) {
   modal("模型与预算", `<p>默认离线。示例课仅匹配预置案例，资料课可练整数更新或印章兑换。无需密钥。</p>
     <h3>DeepSeek · deepseek-flash</h3>
     <p>${configured ? "检测到服务器配置。每次发送前仍需确认。" : "尚未配置。在 Windows 用户环境变量设置 AI_PROVIDER 为 deepseek、DEEPSEEK_API_KEY 为你的密钥，然后重启知阶。请勿把密钥粘贴到资料或课堂。"} </p>
-    <p>在资料预览中选择 DeepSeek 并设置本课预算和请求上限。每次最多输出 1800 tokens。按高峰未命中费率估算，实际以供应商账单为准。连接测试只读取模型列表。</p>
+    <p>在资料预览中选择 DeepSeek 并设置本课预算和请求上限。每课可以设置输出上限、超时和预算提醒。${rateText(prices)}。实际以供应商账单为准。连接测试只读取模型列表。</p>
     ${configured ? button("probe", "测试连接", "outline") : ""}`);
 }
 
-export function setup(source, configured) {
+export function setup(source, configured, prices) {
   const first = Number($("#first").value), last = Number($("#last").value);
   modal("用选段上课", `<p>第 ${first}–${last} 段 · v${source.version}。先在本机保存选段快照，之后可调整学习目标。</p>
     <h3>离线规则练习</h3>
@@ -16,9 +46,8 @@ export function setup(source, configured) {
     ${button("offline", "离线备课", "primary", "book")}
     <h3>DeepSeek 课堂</h3>
     ${configured ? `<p>可针对其他材料生成题目并核对自由回答。联网可能收费，每次发送前确认。</p>
-      <div class="actions"><label>预算（美分）<input type="number" id="budget" min="1" max="100" placeholder="1–100"></label>
-      <label>请求上限<input type="number" id="limit" min="1" max="20" value="10"></label></div>
-      ${button("deepseek", "创建 DeepSeek 课堂", "outline")}` : button("settings", "查看模型设置", "outline")}`);
+      ${budgetForm(prices)}
+      ${prices ? button("deepseek", "创建 DeepSeek 课堂", "outline") : ""}` : button("settings", "查看模型设置", "outline")}`);
 }
 
 export function usage(r) {
@@ -26,12 +55,14 @@ export function usage(r) {
   if (!u) return "";
   const remote = r.provider === "deepseek";
   const heading = remote
-    ? `DeepSeek · ${u.calls.length}/${u.limit} 次 · 预估及预留 ${u.reserved.toFixed(3)}/${u.budget} 美分`
+    ? `DeepSeek · ${u.calls.length}/${u.limit} 次 · ` + (u.reserved == null ? "费率未知，仅显示用量" :
+      `预估及预留 ${u.reserved.toFixed(3)}/${u.budget} 美分`)
     : "离线规则练习 · 不调用外部模型";
-  return `<details class="saved"><summary>${heading}</summary>
-    ${remote ? "<p>含失败及重试，按高峰价估算。用量不明时保留预算，实际以账单为准。</p>" : ""}
+  const warning = u.warning ? `<p role="status">预算提醒 · 已用及预留达到 ${u.warnAt}% 提醒线，继续前请核对用量。</p>` : "";
+  return `${warning}<details class="saved"><summary>${heading}</summary>
+    ${remote ? `<p>${rateText(u.prices)}。每次输出上限 ${u.maxOutput} tokens · 超时 ${u.timeout} 秒。含失败及重试，用量不明时保留预算。</p>` : ""}
     ${u.calls.map(c => `<p>${escape(c.action)} · ${escape(c.model)} · ${c.ms ?? "…"} ms · ${escape(c.status)}
-    ${c.retry ? " · 重试" : ""}${remote ? ` · 输入/输出 ${c.input ?? "?"}/${c.output ?? "?"} tokens` : ""} · ${escape(c.prompt)}</p>`).join("")}</details>`;
+    ${c.retry ? " · 重试" : ""}${remote ? ` · 输入/输出 ${c.input ?? "?"}/${c.output ?? "?"} tokens` : ""}${c.cost == null ? "" : ` · ${c.input == null ? "预留" : "估算"} ${c.cost.toFixed(5)} 美分`} · ${escape(c.prompt)}</p>`).join("")}</details>`;
 }
 
 export function planning(r) {
@@ -99,6 +130,6 @@ export function confirmSend(r, cmd) {
     recheck: "相关选段、原题与原答盲评，再附原判和已保存异议复核（两次调用）",
   }[cmd.action];
   if (!detail) return true;
-  cmd.consent = confirm(`发送至 DeepSeek？\n${detail}。${r.reviewReady ? "复测沿用原选段和页码等标注。" : r.sources?.some(s => s.page) ? "选段含文件页序、标题和印刷页码等标注。不会发送 PDF 文件。" : ""}\n每个动作生成异常最多重试一次。本课上限 ${r.usage.limit} 次、预算 ${r.usage.budget} 美分。取消不会发送。`);
+  cmd.consent = confirm(`发送至 DeepSeek？\n${detail}。${r.reviewReady ? "复测沿用原选段和页码等标注。" : r.sources?.some(s => s.page) ? "选段含文件页序、标题和印刷页码等标注。不会发送 PDF 文件。" : ""}\n${r.usage.warning ? "预算提醒线已达到。" : ""}每个动作生成异常最多重试一次，每次最多 ${r.usage.maxOutput} tokens。本课上限 ${r.usage.limit} 次、预算 ${r.usage.budget} 美分。取消不会发送。`);
   return cmd.consent;
 }
