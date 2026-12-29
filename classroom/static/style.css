@@ -1021,3 +1021,19 @@ header:has(.outline) {
 .chapters small { color:#536780; }
 .chapters p { margin:5px 0; font-size:15px; }
 .chapters .line:last-child { border-bottom:1px solid var(--line); padding:6px 0; }
+
+.analysis-stats {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px;
+  background:#edf4ff; border-radius:14px; padding:16px; margin:16px 0;
+}
+.analysis-stats b { display:block; font-size:clamp(16px,3.5vw,22px); color:#194cae; }
+.analysis-stats small, .analysis-row small, .analysis-part small { color:#526985; }
+.analysis-row, .analysis-part { margin-top:14px; padding-top:14px; border-top:1px solid var(--line); }
+.analysis-part small { display:inline-block; margin-left:10px; }
+.analysis-part > .quoted { background:#eff5ff; border-left:3px solid var(--blue); padding:10px; }
+.analysis-part .saved .quoted { max-height:38vh; overflow:auto; padding-top:12px; }
+@media (max-width:480px) {
+  .analysis-stats { grid-template-columns:1fr; padding:12px; }
+  .analysis-stats > div { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .analysis-stats b { order:1; }
+}

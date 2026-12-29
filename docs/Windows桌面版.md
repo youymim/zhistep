@@ -1,11 +1,11 @@
-# 知阶桌面版 0.11.0 · Windows x64
+# 知阶桌面版 0.12.0 · Windows x64
 
 这是本机单用户课堂的独立桌面窗口。安装包自带 CPython 和依赖，学习时无需运行命令、打开浏览器或启动网页服务。桌面版与网页端共用课堂界面和教学规则，默认离线，资料课可[配置 DeepSeek](环境与授权.md)。
 
 ## 安装或免安装
 
-- 安装版。运行 ZhiStep-0.11.0-Windows-x64-Setup.exe。安装到当前用户的应用目录，创建桌面和开始菜单快捷方式。以后双击「知阶」。关闭主窗口会请求保存答题草稿并停止课堂进程。若出现保存警告，选择暂不退出可返回检查。
-- 免安装版。把 ZhiStep-0.11.0-Windows-x64-Portable.zip 完整解压到固定文件夹，打开 ZhiStep.exe。请保留同目录的 DLL、ui、runtime。安装版和免安装版共用同一份学习数据。
+- 安装版。运行 ZhiStep-0.12.0-Windows-x64-Setup.exe。安装到当前用户的应用目录，创建桌面和开始菜单快捷方式。以后双击「知阶」。关闭主窗口会请求保存答题草稿并停止课堂进程。若出现保存警告，选择暂不退出可返回检查。
+- 免安装版。把 ZhiStep-0.12.0-Windows-x64-Portable.zip 完整解压到固定文件夹，打开 ZhiStep.exe。请保留同目录的 DLL、ui、runtime。安装版和免安装版共用同一份学习数据。
 - 环境。面向 64 位 Windows 10/11，依赖 .NET Framework 4.8 或以上和 [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download)。Windows 11 通常已带 WebView2。缺少运行时请按提示从微软安装。
 - 这一版没有代码签名，Windows 可能显示发布者未知。仅使用来源可信的文件，勿关闭系统安全保护。可用 PowerShell 的 Get-FileHash 对照下方 SHA-256。
 - 安装包和便携包为单独交付的构建产物。GitHub 的 Download ZIP 仅含源码，启动知阶.bat 继续作为网页版入口。
@@ -18,7 +18,7 @@
 
 首页点「接入 DeepSeek」，按提示在控制台创建密钥。桌面版默认只在本次运行使用。勾选加密保存后，用当前 Windows 账户的 DPAPI 保护密钥，保存至 `%LOCALAPPDATA%\ZhiStep\data\deepseek.key`。不要复制或分享这个文件。SQLite 备份不包含它。卸载保留数据目录，如需清除已保存的密钥，先在「模型设置」中断开连接。
 
-依次导入课程后，点「多门课一起规划」。有具体求职方向时可以写一句话。确认发送目录和短节选后，点推荐的短课开始学习。也可在单份资料里直接点「DeepSeek 自动上课」。详见 [使用步骤](../README.md)、[大文件导入](大文件导入.md) 和 [学习计划](学习计划.md)。
+依次导入课程后，点「多门课一起规划」。有具体求职方向时可以写一句话。核对将发送的正文和费用，在「求职路线」点「分析全文并规划」。分析结果随课堂保存在本机。每章可打开「分析依据」核对原文，旧版的章首节选不会当作全文分析。也可在单份资料里直接点「DeepSeek 自动上课」。详见 [使用步骤](../README.md)、[大文件导入](大文件导入.md) 和 [学习计划](学习计划.md)。
 
 ## 学习记录
 
@@ -67,13 +67,13 @@ Windows 下在项目根目录复用已有环境。构建前确认打包目录没
 
 ## 验证范围
 
-0.11.0 在 Linux 上交叉构建 Windows x64 程序。校验了锁定的 Python、编译器、WebView2 和 wheel 文件。将安装程序解包，与免安装版、构建目录逐项对比，825 个应用文件一致。使用 Linux Python 3.12 运行包内应用代码，Chromium 模拟 WebView2 消息，验证课堂和关闭前保存。以 0.10.0 源码生成的隔离数据库和备份验证升级，覆盖原答、锁定、草稿、提示、续课与复测。
+0.12.0 在 Linux 上交叉构建 Windows x64 程序。校验了锁定的 Python、编译器、WebView2 和 wheel 文件。将安装程序解包，与免安装版、构建目录逐项对比，831 个应用文件一致。使用 Linux Python 3.12 运行包内应用代码，Chromium 模拟 WebView2 消息，验证课堂和关闭前保存。以 0.11.0 源码生成的隔离数据库和备份验证升级，覆盖原答、锁定、草稿、提示、续课与复测。
 
 本版没有在真实 Windows 上执行安装、卸载或启动原生窗口。Windows DPAPI 只用替身测试文件流程。未调用真实付费模型。安装包未签名。
 
 本次构建 SHA-256
 
 ```text
-6f6249c559453d5bb960ce359dd1fddb9fd9a498a609a2158f58651dc3537ddd  ZhiStep-0.11.0-Windows-x64-Setup.exe
-cbd4eac1b57d83c4972666114f1914f33ebf8f75581a1ef53ff82922992f25e0  ZhiStep-0.11.0-Windows-x64-Portable.zip
+481e9431f5d80f320c570f2bf4eb640b81db71a333cb71f630fdc0171174576b  ZhiStep-0.12.0-Windows-x64-Setup.exe
+7bede95a76b9631265dc6f5b295632486981865bd0310e84ed802c7a94714662  ZhiStep-0.12.0-Windows-x64-Portable.zip
 ```

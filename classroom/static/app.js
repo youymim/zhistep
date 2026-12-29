@@ -21,7 +21,7 @@ import { guidedPreview, limits, settings, setup, question, confirmSend, usage, r
 
 import { planningUI } from "./plan-actions.js";
 import { studyClock } from "./study-clock.js";
-import { roadmapView, confirmMap } from "./roadmap.js";
+import { roadmapView, confirmMap, quote, priceLine, analysisDetail } from "./roadmap.js";
 
 let waiting;
 let mapData, mapJob;
@@ -222,6 +222,8 @@ async function flush() {
   await saving;
 }
 app.addEventListener("input", (e) => {
+  if (e.target.id === "routeGoal" && $("#mapPrice"))
+    $("#mapPrice").textContent = priceLine(mapData, e.target.value.trim());
   if (e.target.id === "material") originalFile = null;
   if (!["draft", "objection"].includes(e.target.id)) return;
   if ($("#save")) $("#save").textContent = "正在保存…";
@@ -373,11 +375,12 @@ async function cancelMap() {
 
 async function planCourses() {
   const data = mapData, visit = page;
-  if (!data.configured) return settings(data, "", "mapStart");
   const goal = $("#routeGoal").value.trim();
+  const q = quote(data, goal);
+  if (q.unchanged) return alertUser("资料和目标未变，已有路线可以直接使用。未发送请求。");
+  if (!data.configured) return settings(data, "", "mapStart");
   close();
-  if (!confirmMap(data, goal)) return;
-  const start = data.draftGoal === goal ? data.completed : 0;
+  if (q.total && !confirmMap(data, goal, q)) return;
   const job = await api("action", command("mapStart", {
     choice:data.fingerprint, text:goal, consent:true,
   }));
@@ -385,9 +388,12 @@ async function planCourses() {
   mapJob = job;
   $("#routeGoal").readOnly = true;
   try {
-    for (let i=start; i<data.batches; i++) {
+    for (let i=0; i<q.total; i++) {
       notice.hidden = false;
-      notice.innerHTML = `DeepSeek 正在规划第 ${i+1} / ${data.batches} 批` + button("cancelMap","停止规划");
+      const phase = i < data.analysisBatches ?
+        `全文分析 · 第 ${i+1} / ${data.analysisBatches} 批` :
+        `求职规划 · 第 ${i-data.analysisBatches+q.completed+1} / ${data.planBatches} 批`;
+      notice.innerHTML = phase + button("cancelMap","停止规划");
       await api("action", command("mapBatch", {target:job.id, revision:i, consent:true}));
       if (visit !== page || mapJob !== job) return;
     }
@@ -397,7 +403,7 @@ async function planCourses() {
     if (visit !== page || mapJob !== job) return;
     mapJob = null;
     await route();
-    alertUser((err.permanent ? err.message : "暂时无法联网。") + " 已发送的请求可能计费。可按原目标继续规划。");
+    alertUser((err.permanent ? err.message : "暂时无法联网。") + " 已发送的请求可能计费。已保存的分析可继续使用。");
   }
 }
 
@@ -449,6 +455,13 @@ async function act(action, value) {
       return navigate(action);
     case "mapStart":
       return planCourses();
+    case "analysisDetail": {
+      const visit = page;
+      const chapter = mapData.catalog.find(c => c.id === value);
+      const material = await api("source/" + encodeURIComponent(chapter.sourceId));
+      if (visit === page) analysisDetail(chapter, material);
+      return;
+    }
     case "routeNext":
       return followRoute();
     case "help":

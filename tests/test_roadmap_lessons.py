@@ -28,8 +28,14 @@ class RouteLessons(unittest.TestCase):
     def reply(self, action, messages):
         data = json.loads(messages[1]["content"])
         self.prompts.append((action, data))
-        if action == "roadmap":
+        if action == "analyze":
+            self.assertEqual(set(data), {"parts"})
+            result = dict(parts=[dict(id=p["id"], concepts="变量更新", skills="识别变量和数值",
+                                      prerequisites="", evidence=p["text"].strip()[:4])
+                                 for p in data["parts"]])
+        elif action == "roadmap":
             a, b = data["chapters"]
+            self.assertTrue(all(row["analysis"][0]["concepts"] == "变量更新" for row in (a, b)))
             result = dict(chapters=[
                 dict(id=a["id"], priority="B", reason="需要识别名称", task="认出变量", requires=[]),
                 dict(id=b["id"], priority="S", reason="排查计算错误", task="预测新值", requires=[a["id"]])
@@ -44,7 +50,9 @@ class RouteLessons(unittest.TestCase):
     def generate(self, goal=""):
         data = server.roadmap_view()
         job = self.send("mapStart", choice=data["fingerprint"], text=goal, consent=True)
-        self.send("mapBatch", target=job, revision=0, consent=True)
+        completed = data["completed"] if goal == data["draftGoal"] else 0
+        for revision in range(data["batches"] - completed):
+            self.send("mapBatch", target=job, revision=revision, consent=True)
         step = server.home()["roadmap"]["next"]
         return dict(target=self.intro, routeVersion=job, routeChapter=step["chapter"],
                     pace=step["pace"], first=step["start"], last=2)
@@ -65,7 +73,9 @@ class RouteLessons(unittest.TestCase):
         self.send("preferences", revision=0, text=json.dumps(dict(goal="应聘测试开发", jobs="岗位原文",
                                                                  foundation="自述起点")))
         request = self.generate("应聘测试开发")
-        self.assertEqual(self.prompts[0][1]["goal"], "应聘测试开发")
+        self.assertEqual([action for action, _ in self.prompts], ["analyze", "roadmap"])
+        self.assertEqual(self.prompts[-1][1]["goal"], "应聘测试开发")
+        self.assertNotIn("应聘测试开发", str(self.prompts[0][1]))
         self.assertNotIn("岗位原文", str(self.prompts))
         self.assertNotIn("自述起点", str(self.prompts))
         self.assertIsNone(server.home()["today"]["capacity"])
@@ -77,7 +87,7 @@ class RouteLessons(unittest.TestCase):
 
     def test_wrong_range_role_or_stale_step_is_rejected_before_generation(self):
         request = self.generate()
-        self.assertEqual(self.prompts[0][1]["goal"], roadmap.DEFAULT_GOAL)
+        self.assertEqual(self.prompts[-1][1]["goal"], roadmap.DEFAULT_GOAL)
         study = dict(guided=True, choice="deepseek", budget=10, **request)
         for fields in (dict(target=self.advanced), dict(last=1), dict(first=2), dict(routeVersion=uuid4()),
                        dict(pace="advance"), dict(guided=False), dict(routeChapter="another")):
@@ -86,10 +96,11 @@ class RouteLessons(unittest.TestCase):
         uid = self.send("study", **study)
         self.assertRaises(Invalid, self.send, "study", **study)
         self.assertEqual(server.roadmap_view()["next"]["runId"], uid)
-        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual([action for action, _ in self.prompts], ["analyze", "roadmap"])
         self.send("delete", target=uid, revision=0)
         self.assertEqual(server.roadmap_view()["next"]["kind"], "study")
         self.generate("新岗位")
+        self.assertEqual([action for action, _ in self.prompts], ["analyze", "roadmap", "roadmap"])
         self.assertRaises(Invalid, self.send, "study", **study)
 
     def test_brief_prerequisite_does_not_turn_into_an_extended_lesson(self):

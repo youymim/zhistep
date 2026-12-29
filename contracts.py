@@ -4,7 +4,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parent
-ACTIONS = ('plan','lesson','grade','clarify','review','roadmap')
+ACTIONS = ('plan','lesson','grade','clarify','review','analyze','roadmap')
 
 def read(path):
     return json.loads((ROOT / path).read_text(encoding='utf-8'))
@@ -16,6 +16,24 @@ def require(cond, message):
 def schema(action):
     require(action in (*ACTIONS,'blocked'), 'unknown action')
     return read(f'schemas/{action}.json')
+
+def visible(value):
+    return isinstance(value,str) and any(c.isprintable() and not c.isspace() for c in value)
+
+def analysis_scope(data):
+    """Only the current fragments, never a learner's goal or history, can enter this prompt."""
+    require(isinstance(data,dict) and set(data)=={'parts'}, 'unexpected analysis input')
+    parts = data['parts']
+    require(isinstance(parts,list) and 1 <= len(parts) <= 8, 'bad part count')
+    texts = {}
+    for part in parts:
+        require(isinstance(part,dict) and set(part)=={'id','title','text'}, 'bad part fields')
+        uid,text = part['id'],part['text']
+        require(visible(uid) and uid not in texts, 'bad part id')
+        require(isinstance(part['title'],str) and visible(text), 'bad part content')
+        texts[uid] = text
+    require(sum(map(len,texts.values())) <= 12000, 'analysis batch too long')
+    return texts
 
 def roadmap_scope(data):
     """Only chapters in this batch and explicit prior candidates have usable IDs."""
@@ -33,10 +51,24 @@ def roadmap_scope(data):
     require(batch.isdisjoint(prior), 'ambiguous chapter id')
     return batch,prior
 
+def roadmap_input(data):
+    roadmap_scope(data)
+    # A chapter can combine several batches. Check each summary, without the per-call ID.
+    item = Draft202012Validator(schema('analyze')['properties']['parts']['items'])
+    for chapter in data['chapters']:
+        require(set(chapter)=={'id','course','title','analysis'}, 'bad chapter fields')
+        summaries = chapter['analysis']
+        require(isinstance(summaries,list) and summaries, 'missing chapter analysis')
+        for row in summaries:
+            require(isinstance(row,dict) and 'id' not in row and item.is_valid(row | {'id':chapter['id']}),
+                    'invalid chapter analysis')
+
 def messages(action, data):
     require(action in ACTIONS, 'unknown action')
-    if action=='roadmap':
-        roadmap_scope(data)
+    if action=='analyze':
+        analysis_scope(data)
+    elif action=='roadmap':
+        roadmap_input(data)
     parts = [(ROOT / f'prompts/{p}.txt').read_text(encoding='utf-8') for p in ('base', action)]
     dump = lambda x: json.dumps(x, ensure_ascii=False, separators=(',',':'))
     parts += ['成功结构 JSON Schema',dump(schema(action)),'阻塞结构 JSON Schema',dump(schema('blocked')),
@@ -73,6 +105,13 @@ def validate(action, data, content, finish_reason='stop'):
             filled(*row.values())
         require(private['hints'][0].strip()!=private['hints'][1].strip(),'duplicate hints')
         require(private['solution'].strip() not in public['exercise']+public['explanation'],'solution copied')
+    elif action=='analyze':
+        texts = analysis_scope(data)
+        rows = out['parts']
+        require(len(rows)==len(texts) and {row['id'] for row in rows}==set(texts), 'part mismatch')
+        for row in rows:
+            require(all(visible(row[k]) for k in ('concepts','skills','evidence')), 'empty analysis')
+            require(row['evidence'] in texts[row['id']], 'unverified evidence')
     elif action=='roadmap':
         batch,available = roadmap_scope(data)
         rows = out['chapters']

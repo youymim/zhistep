@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["parts"],
+  "additionalProperties": false,
+  "properties": {
+    "parts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": ["id", "concepts", "skills", "prerequisites", "evidence"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "concepts": {"type": "string", "pattern": "\\S", "maxLength": 120},
+          "skills": {"type": "string", "pattern": "\\S", "maxLength": 100},
+          "prerequisites": {"type": "string", "maxLength": 60},
+          "evidence": {"type": "string", "pattern": "\\S", "maxLength": 60}
+        }
+      }
+    }
+  }
+}
