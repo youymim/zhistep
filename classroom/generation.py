@@ -35,14 +35,21 @@ def usage(db, run):
 
 
 def check_revision(db, run):
+    if run.get("roadmap"):
+        row = db.execute("SELECT data FROM roadmaps WHERE id=? AND slot='draft'", (run["id"],)).fetchone()
+        job = json.loads(row[0]) if row else None
+        require(job and not job["stopped"] and job["revision"] == run["revision"],
+                "规划已更新或取消，本次结果已丢弃。")
+        return
     row = db.execute("SELECT data FROM runs WHERE id=?", (run["id"],)).fetchone()
     require(row and json.loads(row[0])["revision"] == run["revision"],
             "课堂已更新，本次结果已丢弃。请刷新确认进度。")
 
 
 class Generation:
-    def __init__(self, db, run, cmd, directory):
+    def __init__(self, db, run, cmd, directory, preflight=None):
         self.db, self.run, self.cmd = db, run, cmd
+        self.preflight = preflight
         self.options = limits(run)
         self.provider = (DeepSeekProvider(self.options["maxOutput"], self.options["timeout"], directory=directory)
                          if run["provider"] == "deepseek" else FakeProvider())
@@ -62,6 +69,8 @@ class Generation:
         with db:
             db.execute("BEGIN IMMEDIATE")
             check_revision(db, run)
+            if self.preflight:
+                self.preflight()
             if not self.seq:
                 require(not db.execute("SELECT 1 FROM calls WHERE token=?", (str(cmd.token),)).fetchone(),
                         "该请求已处理，请刷新核对用量。")
@@ -102,6 +111,10 @@ class Generation:
                     if action == "lesson":
                         return dict(blocked=result["blocked"], need=result["need"].strip()[:300])
                     raise Invalid("材料不足或有冲突。" + result["need"][:300])
+                if action == "plan" and data.get("route", {}).get("priority") == "B":
+                    active = [u["priority"] for u in result["units"] if u["priority"] != "C"]
+                    if active and active != ["B"]:
+                        raise ValueError("brief chapters require at most one brief check")
                 if action == "lesson":
                     private, public = result["private"], result["public"]
                     if self.run["provider"] == "deepseek":

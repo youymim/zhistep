@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import generation, planning, pricing, providers, reflection, study
+from . import generation, planning, pricing, providers, reflection, roadmap, study
 from .credentials import DATABASE
 from .engine import Invalid, present, public, require, start, transition
 from .lessons import CATALOG
@@ -94,7 +94,7 @@ def connect():
             original TEXT, spans TEXT, first INTEGER, last INTEGER);
         CREATE TABLE IF NOT EXISTS source_hits(id TEXT PRIMARY KEY, hits TEXT);
         CREATE TABLE IF NOT EXISTS requests(token TEXT PRIMARY KEY, target TEXT);
-    """ + generation.SCHEMA + planning.SCHEMA)
+    """ + generation.SCHEMA + planning.SCHEMA + roadmap.SCHEMA)
     return db
 
 
@@ -177,8 +177,16 @@ def home():
         continuation = next((m for m in bookmarks(previous).values()
                              if not m["resume"] and m["guide"]["more"]), None)
         return dict(courses=courses, runs=runs, sources=sources, continuation=continuation,
+                    roadmap=roadmap.summary(db, previous, plan),
                     **providers.model_status(DB.parent), prices=pricing.rates(DB.parent),
                     today=today, custom=plan["custom"], planRevision=plan["revision"])
+
+
+@app.get("/api/roadmap")
+def roadmap_view():
+    with closing(connect()) as db:
+        db.execute("BEGIN")
+        return roadmap.preview(db, history(db), DB.parent)
 
 
 @app.get("/api/planner")
@@ -203,6 +211,8 @@ def classroom(target: UUID):
         data["remaining"] = None if capacity is None else max(0, capacity * 60 - times["active"])
         if run["course"] == "material":
             data["usage"] = generation.usage(db, run)
+            if run.get("route") and not data.get("blind"):
+                data["route"] = run["route"]
         return data
 
 
@@ -229,6 +239,9 @@ class Command(BaseModel):
     last: int = 1
     diagnose: bool = Field(default=False, strict=True)
     guided: bool = Field(default=False, strict=True)
+    routeChapter: str = Field(default="", max_length=32)
+    routeVersion: UUID | None = None
+    pace: str = Field(default="", max_length=12)
     retest: bool = Field(default=False, strict=True)
     consent: bool = Field(default=False, strict=True)
     budget: int = Field(default=0, ge=0, le=100)
@@ -247,7 +260,16 @@ def source_change(db, target, cmd):
             original, spans = assemble(cmd.pages)
         else:
             original, spans = cmd.text, split_source(cmd.text)
-        name = cmd.choice.strip() or "未命名资料"
+        name = cmd.choice.strip()
+        if not name:
+            # A collection of untitled pastes must not turn into versions of one book.
+            # Names appear in scoped lessons. Deriving one from unselected text leaks that text.
+            stem = "未命名资料"
+            names = {row[0] for row in db.execute("SELECT DISTINCT name FROM sources")}
+            name, number = stem, 1
+            while name in names:
+                number += 1
+                name = f"{stem} · {number}"
         version = db.execute(
             "SELECT COALESCE(MAX(version),0)+1 FROM sources WHERE name=?", (name,)
         ).fetchone()[0]
@@ -265,6 +287,7 @@ def source_change(db, target, cmd):
                 delete_run(db, run["id"])
         db.execute("DELETE FROM source_hits WHERE id=?", (target,))
         db.execute("DELETE FROM sources WHERE id=?", (target,))
+        roadmap.forget(db, target)
         planning.cleanup(db, history(db), target)
 
 
@@ -303,6 +326,14 @@ def act(cmd: Command):
         saved = db.execute("SELECT target FROM requests WHERE token=?", (str(cmd.token),)).fetchone()
         if saved:
             return {"id": saved[0]}
+        if cmd.action in ("mapStart", "mapBatch", "mapCancel"):
+            key = roadmap.update(db, cmd, DB.parent)
+            db.execute("INSERT INTO requests VALUES(?,?)", (str(cmd.token), key))
+            return {"id": key}
+        guidance = None
+        if cmd.routeChapter or cmd.routeVersion:
+            require(cmd.action in ("previewLesson", "study", "revisit"))
+            guidance = roadmap.guidance(db, history(db), cmd)
         if cmd.action == "clock":
             planning.log_time(db, cmd, get_run(db, str(cmd.target)) if cmd.target else None)
             return {"id": str(cmd.token)}
@@ -314,7 +345,7 @@ def act(cmd: Command):
         if cmd.action == "previewLesson":
             source = get_source(db, str(cmd.target))
             guide = study.section(source, cmd.first, cmd.last)
-            return dict(guide=guide, name=source["name"], sourceId=source["id"],
+            return dict(guide=guide, name=source["name"], sourceId=source["id"], route=guidance,
                         sources=study.excerpts(source, cmd.model_copy(update={"last": guide["last"]})))
         if cmd.action == "search":
             item = get_source(db, str(cmd.target))
@@ -340,6 +371,8 @@ def act(cmd: Command):
                 old = get_run(db, target)
                 require(old["course"] == "material")
                 run = study.revisit(old, cmd)
+                if guidance and guidance["pace"] == "support":
+                    run["practiceFocus"] = study.practice_focus(old, cmd.first)
                 target = run["id"] = str(uuid4())
             elif cmd.action == "study":
                 run = study.prepare(get_source(db, target), cmd)
@@ -379,6 +412,8 @@ def act(cmd: Command):
                     run["revision"] += 1
             if cmd.action in ("study", "revisit"):
                 pricing.attach(run, cmd, DB.parent)
+                if guidance:
+                    run["route"] = guidance
             if cmd.action == "delete":
                 delete_run(db, target)
                 planning.cleanup(db, history(db))

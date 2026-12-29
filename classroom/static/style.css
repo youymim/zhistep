@@ -997,3 +997,27 @@ header:has(.outline) {
   .brand b { display: none; }
   .mode { padding: 7px; }
 }
+
+.roadmap .line { flex-wrap:wrap; }
+.route-lead { background:linear-gradient(115deg,#ecf5ff,#f6faff); border-color:#cbdefa; }
+.route-lead h2 { margin:14px 0 6px; }
+.route-lead .actions small { color:#4c637e; }
+.route-setup { margin-top:10px; }
+.route-samples { max-height:300px; overflow:auto; }
+.chapters { padding:0; list-style:none; margin:24px 0; counter-reset:chapter; }
+.chapters li {
+  position:relative; margin-left:14px; padding:0 0 24px 28px;
+  border-left:2px solid #d5e2f6; counter-increment:chapter;
+}
+.chapters li::before {
+  content:counter(chapter); display:grid; place-items:center; position:absolute; left:-17px;
+  width:32px; height:32px; border-radius:50%; background:#dfebff; color:#184bac;
+  font-size:13px; font-weight:700;
+}
+.chapters li:first-child::before { background:#215dec; color:white; }
+.chapters li.completed::before { content:"✓"; background:#d6f4e6; color:#086448; }
+.chapters li:last-child { border-left-color:transparent; }
+.chapters h3 { margin:8px 0; }
+.chapters small { color:#536780; }
+.chapters p { margin:5px 0; font-size:15px; }
+.chapters .line:last-child { border-bottom:1px solid var(--line); padding:6px 0; }

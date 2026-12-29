@@ -4,7 +4,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parent
-ACTIONS = ('plan','lesson','grade','clarify','review')
+ACTIONS = ('plan','lesson','grade','clarify','review','roadmap')
 
 def read(path):
     return json.loads((ROOT / path).read_text(encoding='utf-8'))
@@ -17,8 +17,26 @@ def schema(action):
     require(action in (*ACTIONS,'blocked'), 'unknown action')
     return read(f'schemas/{action}.json')
 
+def roadmap_scope(data):
+    """Only chapters in this batch and explicit prior candidates have usable IDs."""
+    chapters,context = data.get('chapters'),data.get('context',[])
+    require(isinstance(chapters,list) and 1 <= len(chapters) <= 20, 'bad chapter count')
+    require(isinstance(context,list), 'bad context')
+    def ids(rows):
+        result = set()
+        for row in rows:
+            uid = row.get('id') if isinstance(row,dict) else None
+            require(isinstance(uid,str) and uid.strip() and uid not in result, 'bad chapter id')
+            result.add(uid)
+        return result
+    batch,prior = ids(chapters),ids(context)
+    require(batch.isdisjoint(prior), 'ambiguous chapter id')
+    return batch,prior
+
 def messages(action, data):
     require(action in ACTIONS, 'unknown action')
+    if action=='roadmap':
+        roadmap_scope(data)
     parts = [(ROOT / f'prompts/{p}.txt').read_text(encoding='utf-8') for p in ('base', action)]
     dump = lambda x: json.dumps(x, ensure_ascii=False, separators=(',',':'))
     parts += ['成功结构 JSON Schema',dump(schema(action)),'阻塞结构 JSON Schema',dump(schema('blocked')),
@@ -55,6 +73,18 @@ def validate(action, data, content, finish_reason='stop'):
             filled(*row.values())
         require(private['hints'][0].strip()!=private['hints'][1].strip(),'duplicate hints')
         require(private['solution'].strip() not in public['exercise']+public['explanation'],'solution copied')
+    elif action=='roadmap':
+        batch,available = roadmap_scope(data)
+        rows = out['chapters']
+        require(len(rows)==len(batch) and {row['id'] for row in rows}==batch, 'chapter mismatch')
+        skipped = {row['id'] for row in rows if row['priority']=='C'}
+        for row in rows:
+            filled(row['reason'], row['task'])
+            # Strictly earlier prerequisites exclude self-references and cycles.
+            deps = set(row['requires'])
+            require(deps <= available, 'unknown or later prerequisite')
+            require(row['priority']=='C' or deps.isdisjoint(skipped), 'skipped prerequisite')
+            available.add(row['id'])
     elif action=='plan':
         seen = set()
         for node in out['units']:

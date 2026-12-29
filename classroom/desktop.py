@@ -24,6 +24,8 @@ def dispatch(path, cmd=None):
         raise ValueError("unexpected command")
     if path == "planner":
         return server.planner_view()
+    if path == "roadmap":
+        return server.roadmap_view()
     if path == "home":
         return server.home()
     kind, _, raw = path.partition("/")

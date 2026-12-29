@@ -44,7 +44,8 @@ export function modal(title, content) {
 export function help() {
   modal(
     "使用帮助",
-    `<h3>用自己的资料上课</h3><p>在「模型设置」接入 DeepSeek，导入资料后点「DeepSeek 自动上课」。先看这次要发的内容，确认后自动划重点，讲一点就练一道。想停就暂停，下次从首页继续。</p>
+    `<h3>多门课一起学</h3><p>导入各门课的资料，打开「求职路线」。可以只写一句目标。确认发送目录和短节选后，系统会自动安排前置、重点和可跳过的内容。每节课后根据真实作答调整下一步。</p>
+ <h3>用自己的资料上课</h3><p>在「模型设置」接入 DeepSeek，导入资料后点「DeepSeek 自动上课」。先看这次要发的内容，确认后自动划重点，讲一点就练一道。想停就暂停，下次从首页继续。</p>
  <h3>从一道题开始</h3><p>初次点「试一节 Python 课」从第一题开始。按 Ctrl / ⌘ + Enter 提交。历史课堂保存在「体验示例课」中。</p>
  <h3>模拟教学能做什么？</h3><p>这里只比对预置案例，无法理解任意表述。模拟作答会直接提交示例，单独标记。提示、概念答疑、重复练习和订正都不会计作首次独立完成。</p>
  <h3>判定有疑问时</h3><p>点击「有异议」冻结结果，在本机对照原文复核。撤销不加分。资料课也可请求复核建议，最终由你核实。</p>
@@ -53,8 +54,31 @@ export function help() {
   );
 }
 
+function suggestMap(data) {
+  return !data.roadmap?.id && (data.roadmap?.stale ||
+    (data.roadmap?.count > 1 && !data.runs.length && !data.custom));
+}
 function readingCard(data) {
   const task = data.today.tasks[0], next = data.continuation;
+  const map = data.roadmap;
+  if (suggestMap(data)) {
+    return `<section class="hero"><div class="hero-copy daily">
+      <span class="kicker">${icon("layers")}求职路线 · ${map.count} 份资料</span>
+      <h2>${map.stale ? "更新学习顺序" : "先从哪门课学起？"}</h2>
+      <p class="step">${map.stale ? "资料或目标有变化。已有作答会继续用于判断进度。" : "让 DeepSeek 找出几门课之间的联系，安排重点和可跳过的章节。"}</p>
+      <div class="actions">${button("roadmap",map.stale ? "更新求职路线" : "规划求职路线","primary","arrow")}
+      ${button("calendar","学习计划","outline","list")}</div></div></section>`;
+  }
+  if (map?.id) {
+    const row = map.recommended;
+    return `<section class="hero"><div class="hero-copy daily">
+      <span class="kicker">${icon("book")}求职路线 · ${row ? escape(row.course) : "自由学习"}</span>
+      <h2>${row ? escape(row.title) : "暂时没有新任务"}</h2>
+      <p class="step">${escape(row ? map.next.why : "随时可以添加新资料，或查看复测安排。")}</p>
+      <div class="actions">${row ? button("routeNext",map.next.kind === "review" ? "换题复测" : "继续学习","primary","arrow") : ""}
+      ${button("roadmap","查看求职路线","outline","layers")}
+      ${button("calendar","学习计划","link","list")}</div></div></section>`;
+  }
   if (!data.custom && !data.runs.length && !data.sources.length)
     return `<section class="hero"><div class="hero-copy daily">
       <span class="kicker">${icon("book")}自由学习 · 随时可以暂停</span>
@@ -83,6 +107,10 @@ export function home(data) {
   const reading = readingCard(data);
   return `<div class="welcome"><h1>学一点，<span>练一步<svg aria-hidden="true" viewBox="0 0 120 12"><path d="M3 10Q49 -2 117 6" stroke="#ffbc37" stroke-width="5" fill="none" stroke-linecap="round"/></svg></span>。</h1></div>
  ${reading || todayCard(data)}
+ ${data.sources.length && !data.roadmap?.id && !suggestMap(data) ? `<section class="guided-intro">
+   <div><strong>求职路线 · ${data.roadmap?.count || data.sources.length} 份资料</strong>
+   <p>跨课程安排顺序、选重点，根据答题表现调节进度。</p></div>
+   ${button("roadmap","规划求职路线","outline","layers")}</section>` : ""}
  ${!reading && data.continuation ? `<div class="line saved resume-section"><div><small>上次学到第 ${data.continuation.guide.last} 段</small><br><strong>${escape(data.continuation.name)}</strong></div>${button("continueSection","继续下一节","primary","arrow")}</div>` : ""}
  <div class="entries">
  ${entry("library", "notes", "导入一段资料", "用你的教材自动划重点，边讲边练")}
@@ -127,7 +155,7 @@ print(stock)</pre>${button("fillExample","填入整数更新示例","outline",""
  <p>或练习整组和余数。按下方句式改写，印章数量可填 2–9999 之间的整数。</p>
  <pre>每集满 8 枚印章可兑换一张书签。</pre>${button("fillExample","填入印章兑换示例","outline","","stamps")}</details>
  <section class="card stack">
- <label>资料名称<input type="text" maxlength="100" placeholder="未命名资料" id="filename"></label>
+ <label>资料名称<input type="text" maxlength="100" placeholder="可留空，自动命名" id="filename"></label>
  <label>原文<textarea id="material" rows="8" maxlength="200000" placeholder="在此粘贴文本或 Markdown，最多 20 万字"></textarea></label>
  <label>或选择 UTF-8 文本、Markdown 或文字 PDF<input type="file" id="upload" accept=".txt,.md,.markdown,.pdf">
  <small>整本 PDF 可直接选择（最多 512 MiB），按页提取。大文本自动分批，均在本机处理。</small>
@@ -139,13 +167,14 @@ print(stock)</pre>${button("fillExample","填入整数更新示例","outline",""
 }
 
 export function libraryItems(sources) {
-  return sources.length ? `<h2>已导入资料</h2>` + sources.map((s) => `<div class="line saved">${button("source", s.name + " · v" + s.version, "", "file", s.id)}${button("deleteSource", "删除", "danger", "trash", s.id)}</div>`).join("") : "";
+  return sources.length ? `<div class="line"><h2>已导入资料</h2>${button("roadmap","求职路线","outline","layers")}</div>` + sources.map((s) => `<div class="line saved">${button("source", s.name + " · v" + s.version, "", "file", s.id)}${button("deleteSource", "删除", "danger", "trash", s.id)}</div>`).join("") : "";
 }
 export function preview(source) {
   const chars = Array.from(source.original);
   const mark = source.bookmark;
   return `<div class="narrow"><a class="back" href="#library">${icon("back")}资料库</a>
  <div class="line"><h1>${escape(source.name)} · v${source.version}</h1>${button("deleteSource", "删除", "danger", "trash", source.id)}</div>
+ <div class="actions">${button("roadmap","多门课一起规划","outline","layers")}${button("library","再导入一门课","link","file")}</div>
  ${mark?.resume ? button("resumeSection","回到未完成的课堂","row","book") :
    mark?.guide.more ? button("fromBookmark","从第 " + (mark.guide.last + 1) + " 段继续下一节","row","arrow") : ""}
  <section class="guided-intro">

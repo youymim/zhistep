@@ -22,7 +22,7 @@ def test():
         require(json.loads(messages(a,inp)[1]['content'])==inp, 'serialization error')
         Draft202012Validator(schema(a)).validate(read(f'prompts/{a}.shape.json'))
         validate(a,inp,pack({'blocked':'conflict','need':'材料有冲突，请补充原文。'}))
-    print('PASS 5 action examples + 5 blocked responses, 6 schemas')
+    print(f'PASS {len(ACTIONS)} action examples + {len(ACTIONS)} blocked responses, {len(ACTIONS)+1} schemas')
     g=example('grade','output')
     bad=[]
     def add(a,path,value):
@@ -40,6 +40,8 @@ def test():
     add('lesson',['public','solution'],'泄露')
     add('lesson',['public','exercise'],example('lesson','output')['private']['solution'])
     add('plan',['units'],[])
+    add('roadmap',['chapters',0,'requires'],['A1'])
+    add('roadmap',['chapters',1,'requires'],['unknown'])
     add('review',['decision'],'void')
     add('clarify',['reply'],' ')
     bad.extend([('grade','  ','stop'),('grade','{','stop'),('grade',pack(g),'length'),

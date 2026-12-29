@@ -1,0 +1,215 @@
+"""Check the cross-course UI with local Markdown and scripted, network-free responses."""
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+from unittest.mock import patch
+from uuid import uuid4
+
+from playwright.sync_api import expect, sync_playwright
+
+from browser_check import fit, press
+from desktop_check import ORIGIN, SHIM
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from classroom import desktop, providers, server  # noqa: E402
+
+GOAL = "能排查开发岗常见的任务处理顺序问题"
+BASICS = """# 队列操作
+普通队列从队尾加入新元素，从队首取出最早进入的元素。
+
+# 编写沿革
+本书初版编于夏季。"""
+APPLICATION = """# 打印任务调度
+打印机按到达顺序处理等待队列，一次处理一个任务。取消等待任务只会移除该任务。"""
+CHAPTERS = [
+    ("队列操作", "S", "先后次序决定了下一次出队的结果。", "判断出队顺序"),
+    ("打印任务调度", "A", "取消任务时要保持其余请求的顺序。", "推断取消后的打印顺序"),
+    ("编写沿革", "C", "成书时间不影响队列操作。", "查考版本时再读"),
+]
+ANSWERS = ["乙比丙更早入队", "先打印甲，再打印丙"]
+
+
+def roadmap(data):
+    assert GOAL in data["goal"]
+    ids = {row["title"]: row["id"] for row in data["chapters"]}
+    assert len(ids) == len(data["chapters"]) == 3 and not data.get("context")
+    return dict(chapters=[dict(id=ids[title], priority=level, reason=reason, task=task,
+                               requires=[ids["队列操作"]] if level == "A" else [])
+                          for title, level, reason, task in CHAPTERS])
+
+
+def classroom(action, data):
+    sources = data["sources"]
+    text = "".join(s["text"] for s in sources)
+    applied = "打印机" in text
+    assert "初版" not in text and ("队尾" in text) != applied
+    title, level, reason, task = CHAPTERS[int(applied)]
+    if action in ("plan", "lesson"):
+        pace = "support" if data.get("mode") == "review" else "advance" if applied else "normal"
+        assert data["route"] == dict(goal=GOAL, priority=level, task=task, pace=pace)
+        assert "先打印丙，再打印甲" not in str(data)
+    else:
+        assert "route" not in data
+    ids = [s["id"] for s in sources]
+    if action == "plan":
+        assert ids == ["P1", "P2"]
+        return dict(units=[dict(goal=title, priority=level, reason=reason,
+                                task=task, source_ids=["P2"], requires=[])])
+    assert ids == ["P2"]
+    if action == "lesson":
+        assert data["unit"]["priority"] == level
+        question = ("甲乙丙依次提交打印请求。打印前撤销乙，剩下两个任务怎样排列？"
+                    if applied else "甲乙丙依次入队。甲已经出队，接下来轮到谁？为什么？")
+        if data["mode"] == "review":
+            assert data["practice_focus"] == task and data["prior_tasks"] == [question]
+            question = "甲先提交，丙随后提交。乙的任务在丙之后到达，又被撤销。打印机空闲后怎样执行？"
+        return dict(public=dict(explanation="可以把等待顺序依次写下，再划去离队的任务。",
+                                exercise=question, source_ids=ids),
+                    private=dict(solution=ANSWERS[int(applied)], trap="弄反处理顺序",
+                                 hints=["先确认谁还在等待。", "比较留下的两个任务的到达时间。"],
+                                 criteria=[dict(id="R1", requirement=task, accept="表达相同顺序即可")]))
+    assert action == "grade"
+    correct = data["answer"] == ANSWERS[int(applied)]
+    assert correct or (applied and data["answer"] == "先打印丙，再打印甲")
+    return dict(verdict="correct" if correct else "incorrect",
+                feedback="顺序判断正确。" if correct else "撤销操作没有改变其他人的先后顺序。",
+                focus="" if correct else "检查最早提交的任务还在不在。",
+                checks=[dict(id="R1", status="met" if correct else "contradicted", quote=data["answer"])])
+
+
+def exercise(browser):
+    # Import the application first to ensure recommendations can reverse import order.
+    for name, text in [("设备管理.md", APPLICATION), ("数据结构.md", BASICS)]:
+        server.act(server.Command(action="import", token=uuid4(), choice=name, text=text))
+    page = browser.new_page(viewport={"width": 1120, "height": 850})
+    page.set_default_timeout(6000)
+    errors, calls, prompts = [], [], []
+
+    def consent(dialog):
+        assert dialog.type == "confirm"
+        prompts.append(dialog.message)
+        if len(prompts) == 1:
+            dialog.dismiss()
+        else:
+            dialog.accept()
+
+    def serve(route):
+        url = route.request.url
+        assert url.startswith(ORIGIN + "/")
+        path = url.removeprefix(ORIGIN + "/").removeprefix("static/")
+        route.fulfill(path=ROOT / "classroom/static" / path)
+
+    def request(payload):
+        system, user = payload["messages"]
+        action = system["content"].split("动作 ")[1].split("。")[0]
+        data = json.loads(user["content"])
+        assert "roadmap-test-only" not in str(payload)
+        if action != "grade":
+            assert all(answer not in user["content"] for answer in ANSWERS)
+        calls.append(action)
+        result = roadmap(data) if action == "roadmap" else classroom(action, data)
+        return dict(choices=[dict(message=dict(content=json.dumps(result)), finish_reason="stop")],
+                    usage=dict(prompt_tokens=350, completion_tokens=130))
+
+    def click(action):
+        page.locator(f'[data-do="{action}"]').first.click()
+
+    def recommended(title, kind, pace):
+        data = server.roadmap_view()
+        rows = {row["title"]: row for row in data["rows"]}
+        assert rows["打印任务调度"]["requires"] == [rows["队列操作"]["id"]]
+        assert rows["编写沿革"]["state"] == "暂时跳过"
+        step = data["next"]
+        assert step["chapter"] == rows[title]["id"] and step["kind"] == kind and step["pace"] == pace
+
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("dialog", consent)
+    page.route("**/*", serve)
+    page.add_init_script(SHIM)
+    page.expose_function("rpc", lambda data: desktop.response(json.dumps(data)))
+    main, dialog = page.locator("main"), page.locator("dialog")
+    with patch.object(providers.DeepSeekProvider, "request", side_effect=request):
+        page.goto(ORIGIN + "/index.html#home")
+        click("roadmap")
+        expect(page).to_have_url(ORIGIN + "/index.html#roadmap")
+        page.locator("#routeGoal").fill(GOAL)
+        fit(page)
+        click("mapStart")
+        assert len(prompts) == 1 and not calls and not server.home()["runs"]
+        click("mapStart")
+        expect(main).to_contain_text("等待前置")
+        assert calls == ["roadmap"] and len(prompts) == 2
+        recommended("队列操作", "study", "normal")
+        for title, level, reason, _ in CHAPTERS:
+            expect(main).to_contain_text(title)
+            expect(main).to_contain_text(reason)
+            expect(main).to_contain_text(level)
+        expect(main).to_contain_text("暂时跳过")
+        fit(page)
+        page.reload()
+        click("routeNext")
+        expect(dialog).to_contain_text("从队尾加入")
+        expect(dialog).not_to_contain_text("初版")
+        expect(dialog).not_to_contain_text("打印机")
+        press(page, "取消")
+        assert calls == ["roadmap"] and not server.home()["runs"]
+        click("routeNext")
+        click("startSection")
+        expect(page.locator("#draft")).to_be_visible()
+        assert calls == ["roadmap", "plan", "lesson"]
+        page.locator("#draft").fill(ANSWERS[0])
+        press(page, "提交回答")
+        press(page, "查看小结")
+        click("roadmap")
+        expect(main).to_contain_text("独立完成")
+        expect(main).not_to_contain_text("等待前置")
+        assert calls == ["roadmap", "plan", "lesson", "grade"]
+        recommended("打印任务调度", "study", "advance")
+        click("routeNext")
+        expect(dialog).to_contain_text("打印机按到达顺序")
+        expect(dialog).not_to_contain_text("从队尾加入")
+        click("startSection")
+        page.locator("#draft").fill("先打印丙，再打印甲")
+        press(page, "提交回答")
+        press(page, "补充作答")
+        page.locator("#draft").fill(ANSWERS[1])
+        press(page, "提交回答")
+        press(page, "查看小结")
+        click("roadmap")
+        expect(main).to_contain_text("优先补练")
+        expect(main).to_contain_text("订正完成")
+        recommended("打印任务调度", "review", "support")
+        fit(page)
+        assert calls == ["roadmap", "plan", "lesson", "grade", "plan", "lesson", "grade", "grade"]
+        page.goto(ORIGIN + "/index.html#home")
+        click("routeNext")
+        click("beginReview")
+        expect(main).to_contain_text("打印机空闲后怎样执行")
+        expect(main).not_to_contain_text("可以把等待顺序")
+        page.locator("#draft").fill(ANSWERS[1])
+        press(page, "提交回答")
+        press(page, "查看小结")
+        click("roadmap")
+        expect(main).to_contain_text("暂时没有新任务")
+        assert not server.roadmap_view()["next"]
+        assert calls[-2:] == ["lesson", "grade"]
+        assert not errors, errors
+    page.close()
+
+
+if __name__ == "__main__":
+    with (tempfile.TemporaryDirectory() as tmp, sync_playwright() as p,
+          patch.object(server, "DB", Path(tmp) / "roadmap.sqlite3"),
+          patch.dict(os.environ, AI_PROVIDER="deepseek", DEEPSEEK_API_KEY="roadmap-test-only",
+                     DEEPSEEK_MODEL=providers.MODEL),
+          patch.object(providers, "HTTPSConnection", side_effect=AssertionError("network"))):
+        browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH") or shutil.which("chromium"))
+        try:
+            exercise(browser)
+            print("PASS cross-course consent, prerequisites, scoped teaching, automatic advance and correction")
+        finally:
+            browser.close()

@@ -1,0 +1,18 @@
+{
+  "chapters": [
+    {
+      "id": "<本批章节的原始 id>",
+      "priority": "S",
+      "reason": "<对目标的具体作用>",
+      "task": "<可核对的独立操作>",
+      "requires": []
+    },
+    {
+      "id": "<本批另一个章节的原始 id>",
+      "priority": "A",
+      "reason": "<如何迁移已有能力>",
+      "task": "<在新场景中完成一个任务>",
+      "requires": ["<前一项或 context 中的真实 id>"]
+    }
+  ]
+}

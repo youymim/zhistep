@@ -1,5 +1,6 @@
 import { $, button, modal, escape, icon } from "./ui.js";
 import { pageLabel } from "./documents.js";
+import { routeNote } from "./roadmap.js";
 
 function rateText(prices) {
   return prices ? `本机估算费率 · 每百万输入 ${escape(prices.input)} 美元，输出 ${escape(prices.output)} 美元`
@@ -50,7 +51,7 @@ export function settings({ configured, prices, model }, message = "", after = ""
     ${button("connectModel", configured ? "测试并更换密钥" : "测试并接入", "primary", "shield")}`;
   modal("接入 DeepSeek", `<p>${escape(model.name)} · ${state}</p>
     <div id="modelResult" role="status">${escape(message)}</div>
-    ${configured && (after || location.hash.startsWith("#source/")) && prices ? button(after || "autoStudy", "继续上课", "primary", "arrow") : ""}
+    ${configured && (after || location.hash.startsWith("#source/")) && prices ? button(after || "autoStudy", after === "mapStart" ? "继续规划" : "继续上课", "primary", "arrow") : ""}
     ${configured && !after && ["", "#home"].includes(location.hash) ? button("chooseFile", "去导入资料", "primary", "file") : ""}
     ${configured ? `<details class="saved"><summary>更换密钥</summary>${form}</details>` : form}
     <div class="actions">
@@ -65,13 +66,14 @@ export function settings({ configured, prices, model }, message = "", after = ""
   $("dialog").addEventListener("close", () => { field.value = ""; }, {once: true});
 }
 
-export function guidedPreview({ guide, name, sources }, prices) {
+export function guidedPreview({ guide, name, sources, route }, prices) {
   const { first, last, more } = guide;
   modal("开始一节短课", `<strong>${escape(name)} · 第 ${first}–${last} 段</strong>
+    ${routeNote(route)}
     <p>DeepSeek 会标出本节重点和理由，先讲一个例子，再让你试一道题。纯背景内容可跳过。${more ? "学完可以接着学下一节。" : ""}</p>
     <details class="saved"><summary>本次发送的原文和标注</summary>
     ${sources.map(s => `<p><b>${escape(s.id)} · v${s.version}${pageLabel(s)}</b></p><div class="quoted">${escape(s.text)}</div>`).join("")}</details>
-    <p>只发送以上选段和教学要求，用于划重点和出首题。通常 2 次请求，含重试最多 4 次，可能收费。后续作答单独确认。</p>
+    <p>只发送以上选段和教学要求${route ? "（含求职目标、重点等级、验收任务和节奏）" : ""}，用于划重点和出首题。通常 2 次请求，含重试最多 4 次，可能收费。后续作答单独确认。</p>
     <details class="saved"><summary id="limitLabel">本节上限 · 10 美分 / 10 次请求</summary>
       ${budgetForm(prices)}</details>
     <div class="actions">${button("startSection","确认发送并上课","primary","arrow")}${button("close","取消","outline")}</div>`);
@@ -181,9 +183,10 @@ export function confirmSend(r, cmd) {
   // The section preview authorizes exactly the plan and first lesson in startSection.
   if (cmd.consent && r.guide && ["plan", "beginGuided"].includes(cmd.action)) return true;
   const detail = {
-    plan: "选段正文、段号和默认学习目标（优先计算机求职应用）",
+    plan: r.route ? "选段正文和段号" : "选段正文、段号和默认学习目标（优先计算机求职应用）",
     beginGuided: "本节的第一个目标和对应选段",
-    teach: "目标、问题和相关选段。复测还会附上该目标上次的题干摘要",
+    teach: "目标、问题和相关选段。复测还会附上该目标上次的题干摘要" +
+      (r.reviewReady && r.route?.pace === "support" ? "及需要补练的评分要求，不含原答" : ""),
     loadUnit: "当前目标、选段 " + (r.sources || []).map(s=>s.id).join("、") + "、已见题干摘要和上一题完成情况",
     next: r.number < r.total && "下一个目标、相关选段、已见题干摘要和上一题完成情况，不含原答",
     submit: !["不会", "没听懂", "我不会", "不知道", "不懂", "我不知道"].includes((cmd.text || "").trim()) &&
@@ -192,6 +195,8 @@ export function confirmSend(r, cmd) {
     recheck: "相关选段、原题与原答盲评，再附原判和已保存异议复核（两次调用）",
   }[cmd.action];
   if (!detail) return true;
-  cmd.consent = confirm(`发送至 DeepSeek？\n${detail}。${r.reviewReady ? "复测沿用原选段和页码等标注。" : r.sources?.some(s => s.page) ? "选段含文件页序、标题和印刷页码等标注。不会发送 PDF 文件。" : ""}\n${r.usage.warning ? "预算提醒线已达到。" : ""}每个动作生成异常最多重试一次，每次最多 ${r.usage.maxOutput} tokens。本课上限 ${r.usage.limit} 次、预算 ${r.usage.budget} 美分。取消不会发送。`);
+  const context = r.route && ["plan","teach","beginGuided","loadUnit","next"].includes(cmd.action)
+    ? `另附目标「${r.route.goal}」、章节等级、验收任务和教学节奏。` : "";
+  cmd.consent = confirm(`发送至 DeepSeek？\n${detail}。${context}${r.reviewReady ? "复测沿用原选段和页码等标注。" : r.sources?.some(s => s.page) ? "选段含文件页序、标题和印刷页码等标注。不会发送 PDF 文件。" : ""}\n${r.usage.warning ? "预算提醒线已达到。" : ""}每个动作生成异常最多重试一次，每次最多输出 ${r.usage.maxOutput} tokens。本课上限 ${r.usage.limit} 次、预算 ${r.usage.budget} 美分。取消不会发送。`);
   return cmd.consent;
 }

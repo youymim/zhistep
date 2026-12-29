@@ -136,7 +136,7 @@ function settings(plan) {
 }
 
 export function calendar(plan, tabName="agenda", index=0) {
-  return `<div class="planning">${back()}<div class="line"><h1>学习计划</h1>${b("newPoint","添加任务","outline","pen")}</div>
+  return `<div class="planning">${back()}<div class="line"><h1>学习计划</h1>${b("roadmap","求职路线","outline","layers")}${b("newPoint","添加任务","outline","pen")}</div>
     <p class="muted">${e(plan.prefs.goal || "岗位未定，优先共通能力")} · ${plan.prefs.mode} · <span class="rangeLabel">${plan.capacity == null ? "自由学习" : plan.prefs.deadline ? "截止 " + plan.prefs.deadline : "滚动七天"}</span></p>
     <div class="tabs">${tab("agenda",tabName,plan.capacity == null ? "学习顺序" : "七日安排")}${tab("points",tabName,"课程重点")}${tab("settings",tabName,"时间与目标")}${tab("recap",tabName,"错题与周回顾")}</div>
     ${tabName === "recap" ? reflection(plan.recap) : tabName === "settings" ? settings(plan) : tabName === "points" ? inventory(plan) : agenda(plan,index)}</div>`;

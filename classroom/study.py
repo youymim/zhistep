@@ -139,13 +139,37 @@ def structure(exercise):
     return re.sub(r"\s+", "", re.sub(r"(?<![@\d])\d+", "#", "```".join(parts)))
 
 
+def practice_focus(run, index):
+    """Reuse only the first unmet requirement, never the learner's text or grading quotes."""
+    if index >= len(run["steps"]):
+        return ""
+    step = run["steps"][index]
+    criteria = {c["id"]: c["requirement"] for c in step["lesson"]["item"]["private"]["criteria"]}
+    for answer in attempts(step):
+        for check in answer["checks"]:
+            if check["status"] in ("missing", "contradicted"):
+                return criteria.get(check["id"], "")[:180]
+    return ""
+
+
+def route_context(run):
+    # No source, run or point IDs, and no answers, grades or stored private criteria.
+    return {k: run["route"][k] for k in ("goal", "priority", "task", "pace")}
+
+
 def teach(run, previous, ask):
     unit = run["units"][len(run["steps"])]
     sources = related(run, unit["source_ids"])
     data = dict(unit=unit, level="初学", mode=run.get("mode", "teach"), sources=sources, gap="",
                 prior_tasks=[s["lesson"]["item"]["public"]["exercise"][:160] for s in run["steps"]])
+    if run.get("route"):
+        data["route"] = route_context(run)
     if run.get("prior"):
         data.update(mode="review", prior_tasks=run["prior"])
+        if run.get("route") and run["route"]["pace"] == "support":
+            data["gap"] = "尚未独立验证，缩短推理链，换一个情境先测，不提示答案。"
+            if run.get("practiceFocus"):
+                data["practice_focus"] = run["practiceFocus"]
     elif run["steps"] and data["mode"] == "teach":
         # Convey pacing only. Never send previous answers, private rubrics or objections.
         last = run["steps"][-1]
@@ -249,6 +273,8 @@ def change(run, cmd, previous, ask):
     if action == "plan":
         require(not run["steps"] and not run["units"])
         data = dict(objective=OBJECTIVE, level="初学", scope="仅所选片段", sources=run["sources"])
+        if run.get("route"):
+            data.update(route=route_context(run), objective=run["route"]["goal"])
         units = ask("plan", data)["units"]
         if run.get("guide"):
             run["parked"] = [u for u in units if u["priority"] == "C"]

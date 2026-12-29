@@ -116,7 +116,8 @@ export function lesson(r) {
   if (r.paused || r.finished)
     return `<div class="narrow"><a class="back" href="#home">${icon("back")}首页</a><section class="card"><h1>${r.paused ? "已暂停" : "本课小结"}</h1><h2>${escape(r.name)}</h2>
  ${r.finished && r.guide && !r.number && !r.held.length ? "<p>本节以背景知识为主，先不出题。需要时可从「课程重点」回看。</p>" : ""}
- ${r.finished && r.guide?.more ? button("continueSection","继续下一节","primary","arrow") : ""}
+ ${r.finished && r.route ? button("roadmap","按答题表现继续","primary","arrow")
+   : r.finished && r.guide?.more ? button("continueSection","继续下一节","primary","arrow") : ""}
  ${r.paused ? button("resume", "恢复学习", "primary", "arrow") : ""}${progress(r)}
  ${r.finished ? nextStep(r) : ""}</section></div>`;
   if (r.state === "planning") return planning(r);

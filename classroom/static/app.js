@@ -21,8 +21,10 @@ import { guidedPreview, limits, settings, setup, question, confirmSend, usage, r
 
 import { planningUI } from "./plan-actions.js";
 import { studyClock } from "./study-clock.js";
+import { roadmapView, confirmMap } from "./roadmap.js";
 
 let waiting;
+let mapData, mapJob;
 let pendingSection;
 const app = $("#app"),
   notice = $("#notice");
@@ -113,6 +115,10 @@ function navigate(hash) {
 async function route() {
   const visit = ++page;
   pendingSection = null;
+  if (mapJob) {
+    await cancelMap();
+    busy = false;
+  }
   if (waiting) {
     const job = waiting;
     waiting = null;
@@ -127,6 +133,18 @@ async function route() {
     await clock.stop();
     timedStep = null;
     if (run) await flush();
+    if (name === "roadmap") {
+      const data = await api("roadmap");
+      if (visit !== page) return;
+      run = null;
+      mapData = dashboard = data;
+      $("#tools").innerHTML = button("settings","模型设置","","layers") + button("help","使用帮助","","help");
+      $(".mode").textContent = data.configured ? "DeepSeek 已接入" : "本机规划预览";
+      app.innerHTML = roadmapView(data);
+      app.focus({ preventScroll:true });
+      window.scrollTo(0,0);
+      return;
+    }
     if (name === "planner" || name === "focus") {
       run = null;
       $("#tools").innerHTML = button("help", "使用帮助", "", "help");
@@ -154,7 +172,7 @@ async function route() {
       draw();
     } else if (isSource) {
       source = data;
-      if (!dashboard) dashboard = await api("home");
+      if (!dashboard || dashboard === mapData) dashboard = await api("home");
       if (visit !== page) return;
       $(".mode").textContent = "本机预览";
       $("#tools").innerHTML = button("settings", "模型设置", "", "layers") + button("help", "使用帮助", "", "help");
@@ -220,7 +238,8 @@ app.addEventListener("input", (e) => {
   );
 });
 onDesktopClose(async () => {
-  while (busy && !waiting) await new Promise((resolve) => setTimeout(resolve, 40));
+  while (busy && !waiting && !mapJob) await new Promise((resolve) => setTimeout(resolve, 40));
+  if (mapJob) await cancelMap();
   if (waiting) await interrupt("cancel");
   await clock.stop();
   await flush();
@@ -346,6 +365,65 @@ async function execute(cmd) {
     if (cmd.consent && visit === page) clock.suspend(false);
   }
 }
+async function cancelMap() {
+  const job = mapJob;
+  mapJob = null;
+  if (job) await api("action", command("mapCancel", {target:job.id})).catch(() => {});
+}
+
+async function planCourses() {
+  const data = mapData, visit = page;
+  if (!data.configured) return settings(data, "", "mapStart");
+  const goal = $("#routeGoal").value.trim();
+  close();
+  if (!confirmMap(data, goal)) return;
+  const start = data.draftGoal === goal ? data.completed : 0;
+  const job = await api("action", command("mapStart", {
+    choice:data.fingerprint, text:goal, consent:true,
+  }));
+  if (visit !== page) return;
+  mapJob = job;
+  $("#routeGoal").readOnly = true;
+  try {
+    for (let i=start; i<data.batches; i++) {
+      notice.hidden = false;
+      notice.innerHTML = `DeepSeek 正在规划第 ${i+1} / ${data.batches} 批` + button("cancelMap","停止规划");
+      await api("action", command("mapBatch", {target:job.id, revision:i, consent:true}));
+      if (visit !== page || mapJob !== job) return;
+    }
+    mapJob = null;
+    await route();
+  } catch (err) {
+    if (visit !== page || mapJob !== job) return;
+    mapJob = null;
+    await route();
+    alertUser((err.permanent ? err.message : "暂时无法联网。") + " 已发送的请求可能计费。可按原目标继续规划。");
+  }
+}
+
+async function followRoute() {
+  const visit = page;
+  const data = location.hash === "#roadmap" ? mapData : dashboard.roadmap;
+  const step = data.next, row = data.recommended || data.rows[0];
+  if (step.kind === "resume") {
+    const item = await api("run/" + step.runId);
+    if (visit !== page) return;
+    return item.paused ? execute(command("resume", { target:item.id, revision:item.revision }))
+      : navigate("run/" + item.id);
+  }
+  if (!dashboard.configured) return settings(dashboard, "", "routeNext");
+  if (!dashboard.prices) return alertUser("未找到有效的本机费率，已暂停付费备课。");
+  const context = {routeChapter:step.chapter, routeVersion:data.id, pace:step.pace};
+  if (step.kind === "review")
+    return execute(command("revisit", {...context, target:step.runId, first:step.unit,
+      choice:step.point, budget:10, limit:10}));
+  const request = {...context, target:row.sourceId, first:step.start, last:row.last};
+  const section = await api("action", command("previewLesson", request));
+  if (visit !== page) return;
+  pendingSection = request;
+  return guidedPreview(section, dashboard.prices);
+}
+
 async function act(action, value) {
   if (Object.hasOwn(planning.actions, action))
     return planning.actions[action](value, dashboard, source);
@@ -366,8 +444,13 @@ async function act(action, value) {
     case "chooseFile":
       return navigate("library");
     case "home":
+    case "roadmap":
     case "library":
       return navigate(action);
+    case "mapStart":
+      return planCourses();
+    case "routeNext":
+      return followRoute();
     case "help":
       return help();
     case "examples":
@@ -713,6 +796,16 @@ async function act(action, value) {
 }
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-do]");
+  if (mapJob && b?.dataset.do === "cancelMap") {
+    const visit = page;
+    await cancelMap();
+    busy = false;
+    if (visit === page) {
+      await route();
+      alertUser("已停止后续规划。已发送的请求可能计费，已完成的批次会保留。");
+    }
+    return;
+  }
   if (waiting && ["pause", "cancel"].includes(b?.dataset.do)) return interrupt(b.dataset.do);
   if (!b || busy) return;
   busy = true;
