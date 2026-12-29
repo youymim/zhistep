@@ -2,9 +2,13 @@
 
 **学一点，练一步。** 把自己的资料变成一对一文字课。先练计算机求职常用的读代码、排错、解释和边界判断，其他学科也能按材料开课。无需设置每天的学习时间。
 
+**[新对话从这里接手开发](GPT-开发任务书.md)** · [当前状态](STATUS.md) · [课堂验收与故障复现](docs/自动授课与交付.md) · [自动发布规则](docs/Windows自动发布.md)
+
+> 0.12.0 是未公开发版的旧基线。以下使用说明描述该版行为，含旧版选段、费用上限和逐次确认。下一版先解决首题生成失败和课堂流程问题，改由老师带课，费用仅在角落展示。修复通过验收后发布首个新版。
+
 ## Windows 桌面版 0.12.0
 
-安装版运行 ZhiStep-0.12.0-Windows-x64-Setup.exe，之后双击桌面上的「知阶」。免安装版完整解压后运行 ZhiStep.exe。两者都自带 Python，使用独立窗口。[GitHub Releases](https://github.com/youymim/zhistep/releases) 是安装包发布入口。0.12.0 尚未上传公开安装包，当前构建未签名。仓库的 Download ZIP 仅含源码。详见 [桌面版安装、数据迁移和构建](docs/Windows桌面版.md)。
+当前没有公开安装包。首个修复版将在 [GitHub Releases](https://github.com/youymim/zhistep/releases) 提供安装版、便携版和 SHA-256 校验文件。仓库 Download ZIP 仅含源码。已有 0.12.0 本机构建的安装与迁移见 [桌面版说明](docs/Windows桌面版.md)。
 
 ## 从自己的资料开始
 
@@ -127,11 +131,11 @@ print(stock)
 
 ## 开发和交接
 
-在本地 Codex 打开 `youymim/zhistep` 的 Git 项目目录，日常开发使用 [main 分支](https://github.com/youymim/zhistep/tree/main)。首次克隆和后续同步见 [环境与授权](docs/环境与授权.md)。[任务书](GPT-开发任务书.md) 和 [第二阶段详细要求](docs/phase-2.md) 与代码一起维护。上方体验步骤可按需查阅。需要本人操作的测试统一移到已规划功能全部开发完成后的 [最终用户验收](docs/最终用户验收.md)。新对话可直接发送以下指令。
+项目采用 [main 分支](https://github.com/youymim/zhistep/tree/main)。首次克隆和后续同步见 [环境与授权](docs/环境与授权.md)。接手请读 [AGENTS.md](AGENTS.md)、[STATUS.md](STATUS.md) 和 [完整开发提示词](GPT-开发任务书.md)。旧阶段说明保留作历史参考。真人试学统一见 [最终用户验收](docs/最终用户验收.md)。新对话可以直接发送下面一句。
 
-> 在本地继续开发知阶。先核对仓库及本地改动，保留未提交和未推送的工作，安全切换到 main 并同步 origin/main。读 AGENTS.md、STATUS.md 和 [自动授课与交付](docs/自动授课与交付.md)，从首个未完成功能继续开发并自主测试，用户试用统一留到最后。更新进度并推送 main，核对远程提交。未经授权不调用付费 API。
+> 请继续开发 https://github.com/youymim/zhistep 。读取 main 的 AGENTS.md、STATUS.md 和 GPT-开发任务书.md，按配套验收和发布要求直接实现、测试、打包并发布。先修好 DeepSeek 开课和连续授课，再发布首个新版，跳过 0.12.0。
 
 安装脚本会运行依赖检查、原有教学检查与课堂单元测试。浏览器复测命令、结果和限制见 [阶段一验收](docs/阶段一验收.md)。新对话从 main 的 [AGENTS.md](AGENTS.md) 和 [STATUS.md](STATUS.md) 继续。
 
 - [开发任务书](GPT-开发任务书.md) · [长期决策](docs/决策.md) · [环境与授权](docs/环境与授权.md)
-- [试讲提示词](DeepSeek-试讲-v1.1.txt) · [试讲复盘与复测](试讲复盘与复测.md) · [教学协议与验收](docs/试讲与验收.md)
+- [独立互动试讲词](DeepSeek-互动授课.txt) · [旧试讲复盘](试讲复盘与复测.md) · [早期教学协议与验收](docs/试讲与验收.md)
