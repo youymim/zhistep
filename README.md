@@ -4,7 +4,7 @@
 
 ## Windows 桌面版 0.12.0
 
-安装版运行 ZhiStep-0.12.0-Windows-x64-Setup.exe，之后双击桌面上的「知阶」。免安装版完整解压后运行 ZhiStep.exe。两者都自带 Python，使用独立窗口。安装包单独交付，仓库 ZIP 是开发源码。详见 [桌面版安装、数据迁移和构建](docs/Windows桌面版.md)。
+安装版运行 ZhiStep-0.12.0-Windows-x64-Setup.exe，之后双击桌面上的「知阶」。免安装版完整解压后运行 ZhiStep.exe。两者都自带 Python，使用独立窗口。[GitHub Releases](https://github.com/youymim/zhistep/releases) 是安装包发布入口。0.12.0 尚未上传公开安装包，当前构建未签名。仓库的 Download ZIP 仅含源码。详见 [桌面版安装、数据迁移和构建](docs/Windows桌面版.md)。
 
 ## 从自己的资料开始
 
@@ -129,7 +129,7 @@ print(stock)
 
 在本地 Codex 打开 `youymim/zhistep` 的 Git 项目目录，日常开发使用 [main 分支](https://github.com/youymim/zhistep/tree/main)。首次克隆和后续同步见 [环境与授权](docs/环境与授权.md)。[任务书](GPT-开发任务书.md) 和 [第二阶段详细要求](docs/phase-2.md) 与代码一起维护。上方体验步骤可按需查阅。需要本人操作的测试统一移到已规划功能全部开发完成后的 [最终用户验收](docs/最终用户验收.md)。新对话可直接发送以下指令。
 
-> 在本地继续开发知阶。先核对仓库及本地改动，保留未提交和未推送的工作，安全切换到 main 并同步 origin/main。读 AGENTS.md、STATUS.md 和当前阶段任务书，从首个未完成功能继续开发并自主测试，用户试用统一留到最后。更新进度并推送 main，核对远程提交。未经授权不调用付费 API。
+> 在本地继续开发知阶。先核对仓库及本地改动，保留未提交和未推送的工作，安全切换到 main 并同步 origin/main。读 AGENTS.md、STATUS.md 和 [自动授课与交付](docs/自动授课与交付.md)，从首个未完成功能继续开发并自主测试，用户试用统一留到最后。更新进度并推送 main，核对远程提交。未经授权不调用付费 API。
 
 安装脚本会运行依赖检查、原有教学检查与课堂单元测试。浏览器复测命令、结果和限制见 [阶段一验收](docs/阶段一验收.md)。新对话从 main 的 [AGENTS.md](AGENTS.md) 和 [STATUS.md](STATUS.md) 继续。
 
