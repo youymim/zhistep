@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import appeals
 from contracts import messages
-from .engine import STUCK, attempts, record_grade, require, transition
+from .engine import STUCK, attempts, guard, record_grade, require, transition
 
 
 def prepare(source, cmd):
@@ -32,7 +32,8 @@ def revisit(old, cmd):
     # A fresh review is scoped to one target, even when its original course had several.
     prior = [s["lesson"]["item"]["public"]["exercise"][:300]
              for s in old["steps"][cmd.first:cmd.first + 1]]
-    return dict(course="material", name=old["name"], sourceId=old["sourceId"],
+    keys = [s["lesson"]["key"] for s in old["steps"][cmd.first:cmd.first + 1]]
+    return dict(course="material", priorKeys=keys, name=old["name"], sourceId=old["sourceId"],
                 sources=related(old, unit["source_ids"]), provider=old["provider"],
                 budget=cmd.budget, limit=cmd.limit, duration=old["duration"], prior=prior, reviewGoal=unit["goal"],
                 steps=[], units=[unit], keys=[], revision=0, paused=False, finished=False)
@@ -45,7 +46,7 @@ def related(run, ids):
 def teach(run, previous, ask):
     unit = run["units"][len(run["steps"])]
     sources = related(run, unit["source_ids"])
-    data = dict(unit=unit, level="初学", mode="teach", sources=sources, gap="",
+    data = dict(unit=unit, level="初学", mode=run.get("mode", "teach"), sources=sources, gap="",
                 prior_tasks=[s["lesson"]["item"]["public"]["exercise"][:160] for s in run["steps"]])
     if run.get("prior") and unit["goal"] == run.get("reviewGoal"):
         data.update(mode="review", prior_tasks=run["prior"])
@@ -55,7 +56,11 @@ def teach(run, previous, ask):
     seen = any(s["lesson"]["key"] == key for r in previous for s in r["steps"])
     lesson = dict(key=key, version=str(uuid4()), title=unit["goal"], goal=unit["task"],
                   sources=sources, item=item, cases=[])
-    run["steps"].append(dict(lesson=lesson, events=[], draft="", state="open", seen=seen))
+    mode = data["mode"] if data["mode"] != "teach" else ""
+    if mode == "review":
+        require(exercise[:300] not in run["prior"], "复测题重复，未入课。可换目标或稍后重试。")
+    run["steps"].append(dict(lesson=lesson, events=[], draft="", state="open", seen=seen,
+                             mode=mode, priorKeys=run.get("priorKeys", [])))
 
 
 def review(step, ask):
@@ -100,12 +105,15 @@ def change(run, cmd, previous, ask):
             require(all(0 <= i < len(units) for i in cmd.order))
             require(all(g.strip() and len(g) <= 300 for g in cmd.goals), "每个目标请填写 1–300 字。")
             run["units"] = [units[i] | {"goal": g.strip()} for i, g in zip(cmd.order, cmd.goals)]
+        if cmd.diagnose:
+            run["mode"] = "diagnose"
         run["keys"] = list(range(len(run["units"])))
         teach(run, previous, ask)
         return
     require(run["steps"])
     step = run["steps"][-1]
     state, lesson, events = step["state"], step["lesson"], step["events"]
+    guard(step, action, text, cmd.choice)
     if action == "next" and len(run["steps"]) < len(run["keys"]):
         require(state in ("passed", "skipped", "shown", "void"))
         teach(run, previous, ask)

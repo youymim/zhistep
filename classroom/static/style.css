@@ -902,7 +902,7 @@ header:has(.outline) {
 .planning { max-width: 850px; margin: auto; overflow-wrap: anywhere; }
 .planning h1 { font-size: clamp(24px, 4vw, 34px); }
 .planning .muted { margin: 8px 0; color: var(--muted); }
-.planning .tabs { display: inline-flex; border-radius: 13px; background: #eaf0f9; padding: 4px; margin: 18px 0 2px; }
+.planning .tabs { display: inline-flex; flex-wrap: wrap; border-radius: 13px; background: #eaf0f9; padding: 4px; margin: 18px 0 2px; }
 .planning .tabs .active { color: var(--blue); background: white; box-shadow: 0 2px 5px #182a4b12; }
 .schedule { margin-top: 16px; }
 .schedule h2, .schedule h3 { margin: 0; }

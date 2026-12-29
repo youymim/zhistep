@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from contracts import validate
 
+from .challenges import PROBES
 from .lessons import CATALOG, match, snapshot
 
 
@@ -23,8 +24,18 @@ def require(condition, message="当前步骤不能执行此操作，请刷新后
 
 def present(run, previous):
     key = run["keys"][len(run["steps"])]
-    seen = any(step["lesson"]["key"] == key for r in previous for step in r["steps"])
-    run["steps"].append(dict(lesson=snapshot(key), events=[], draft="", state="open", seen=seen))
+    history = [s["lesson"]["key"] for r in previous for s in r["steps"]]
+    mode = run.get("mode", "")
+    skill = {"patch": "repair", "counter": "append", "cause": "bind"}.get(key, key)
+    if mode == "review" or (mode == "diagnose" and key in history):
+        variants = [f"{skill}-{i}" for i in range(len(PROBES[skill]))]
+        key = next((v for v in variants if v not in history),
+                   max(variants, key=lambda v: history.index(v) if v in history else -1))
+        mode = "review"
+    run["steps"].append(dict(lesson=snapshot(key), events=[], draft="", state="open",
+                             seen=key in history, mode=mode,
+                             priorKeys=[skill, *[f"{skill}-{i}" for i in range(len(PROBES[skill]))]]
+                             if mode == "review" else []))
 
 
 def start(course, previous):
@@ -79,6 +90,28 @@ def status(step):
     return "本次独立完成"
 
 
+def blind(step):
+    return (bool(step.get("mode")) and step["state"] == "open"
+            and not attempts(step) and not helped(step))
+
+
+def guard(step, action, text, choice):
+    if blind(step):
+        require(action not in ("hint", "example", "question", "solution")
+                and not (action == "submit" and (choice or text.strip() in STUCK)),
+                "请先独立尝试，或选择转入讲解。")
+
+
+def delayed(step, previous):
+    if step.get("mode") != "review" or status(step) != "本次独立完成":
+        return False
+    return any(old["lesson"]["key"] != step["lesson"]["key"]
+               and old["state"] not in ("pending", "void")
+               and any(not a["simulated"] and a["day"] < attempts(step)[0]["day"] for a in attempts(old))
+               for past in previous for old in past["steps"]
+               if old["lesson"]["key"] in step.get("priorKeys", []))
+
+
 def evidence(run, previous=()):
     rows = []
     for step in run["steps"]:
@@ -87,7 +120,12 @@ def evidence(run, previous=()):
         tags = [label]
         if helped(step):
             tags.append("用过帮助")
-        if lesson["key"] in ("repair", "review") and label == "本次独立完成":
+        if label == "本次独立完成":
+            tags.append("首次独立")
+            if delayed(step, previous):
+                tags.append("延后复测通过")
+        if (lesson["key"] in ("repair", "review", "patch", "counter", "cause")
+                or (step.get("mode") == "review" and not run.get("provider"))) and label == "本次独立完成":
             tags.append("已迁移")
             if lesson["key"] == "review" and any(
                 old["lesson"]["key"] == "repair"
@@ -99,7 +137,7 @@ def evidence(run, previous=()):
                 tags.append("延后复测通过")
         rows.append(
             dict(
-                title=lesson["title"],
+                title="独立尝试" if blind(step) else lesson["title"],
                 tags=tags,
                 events=step["events"],
                 review=step["state"] in ("skipped", "shown", "void"),
@@ -115,6 +153,7 @@ def public(run, previous=()):
             number=0, total=len(run["units"]), state="planning", title="准备小节", evidence=[])
     step = run["steps"][-1]
     lesson = step["lesson"]
+    hidden = blind(step)
     return {
         k: run[k] for k in ("id", "course", "name", "revision", "paused", "finished", "duration")
     } | dict(
@@ -122,14 +161,15 @@ def public(run, previous=()):
         number=len(run["steps"]),
         total=len(run["keys"]),
         state=step["state"],
-        goal=lesson["goal"],
-        title=lesson["title"],
+        blind=hidden, mode=step.get("mode", ""),
+        goal="独立尝试 · 可随时转入讲解" if hidden else lesson["goal"],
+        title=("变式复测" if step["mode"] == "review" else "先测一题") if hidden else lesson["title"],
         version=lesson["version"],
-        task=lesson["item"]["public"],
-        sources=lesson["sources"],
+        task=lesson["item"]["public"] | ({"explanation": ""} if hidden else {}),
+        sources=[] if hidden else lesson["sources"],
         draft=step["draft"],
         objectionDraft=step.get("objectionDraft", ""),
-        options=[c["label"] for c in lesson["cases"] if c["label"]],
+        options=[] if hidden else [c["label"] for c in lesson["cases"] if c["label"]],
         evidence=evidence(run, previous),
         hintLevel=sum(e["kind"] == "提示" for e in step["events"]),
         assisted=helped(step),
@@ -201,7 +241,12 @@ def transition(run, action, text="", choice="", previous=()):
     require(run["steps"])
     step = run["steps"][-1]
     state, lesson, events = step["state"], step["lesson"], step["events"]
-    if action == "next":
+    guard(step, action, text, choice)
+    if action == "coach":
+        require(blind(step))
+        events.append(dict(kind="转入讲解", text="已结束独立尝试，草稿保留。", help=True))
+        help_event(events, lesson)
+    elif action == "next":
         require(state in ("passed", "skipped", "shown", "void"))
         if len(run["steps"]) < len(run["keys"]):
             present(run, previous)

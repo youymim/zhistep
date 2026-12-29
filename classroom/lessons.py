@@ -4,10 +4,12 @@ import json
 import re
 
 from contracts import read, validate
+from . import challenges
 
 CATALOG = {
     "python": ("Python 列表与赋值", ["append", "bind", "repair"], "约 10 分钟"),
     "cpp": ("C++ 赋值与输出", ["cpp"], "争议复核 · 约 3 分钟"),
+    "cart": ("购物车排错实战", list(challenges.PROJECT), "改动、反例与解释 · 约 10 分钟"),
     "review": ("函数中的共享列表", ["review"], "延后复测 · 约 3 分钟"),
 }
 
@@ -226,6 +228,9 @@ CASES = {
 }
 
 
+challenges.register(LESSONS, CASES, lesson, SOURCES, CPP["sources"])
+
+
 def snapshot(key):
     data = LESSONS[key] | dict(cases=CASES[key], key=key, version="demo-1.0")
     validate("lesson", data, json.dumps(data["item"]))
@@ -267,7 +272,7 @@ def match(question, answer, choice):
         grade = case["grade"]
         if question["key"] == "repair":
             continue
-        result, reason = [row["quote"] for row in grade["checks"]]
+        result, reason = ([row["quote"] for row in grade["checks"]] + [""])[:2]
 
         def pattern(value):
             return r" *".join(map(re.escape, re.findall(r"[a-zA-Z_0-9]+|[^ ]", value.rstrip("。"))))

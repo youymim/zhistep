@@ -1,11 +1,11 @@
-# 知阶桌面版 0.3.0 · Windows x64
+# 知阶桌面版 0.4.0 · Windows x64
 
 这是本机单用户课堂的独立桌面窗口。安装包自带 CPython 和依赖，学习时无需运行命令、打开浏览器或启动网页服务。桌面版与网页端共用课堂界面和教学规则，默认离线，资料课可[配置 DeepSeek](环境与授权.md)。
 
 ## 安装或免安装
 
-- 安装版。运行 ZhiStep-0.3.0-Windows-x64-Setup.exe。安装到当前用户的应用目录，创建桌面和开始菜单快捷方式。以后双击「知阶」。关闭主窗口会请求保存答题草稿并停止课堂进程。若出现保存警告，选择暂不退出可返回检查。
-- 免安装版。把 ZhiStep-0.3.0-Windows-x64-Portable.zip 完整解压到固定文件夹，打开 ZhiStep.exe。请保留同目录的 DLL、ui、runtime。安装版和免安装版共用同一份学习数据。
+- 安装版。运行 ZhiStep-0.4.0-Windows-x64-Setup.exe。安装到当前用户的应用目录，创建桌面和开始菜单快捷方式。以后双击「知阶」。关闭主窗口会请求保存答题草稿并停止课堂进程。若出现保存警告，选择暂不退出可返回检查。
+- 免安装版。把 ZhiStep-0.4.0-Windows-x64-Portable.zip 完整解压到固定文件夹，打开 ZhiStep.exe。请保留同目录的 DLL、ui、runtime。安装版和免安装版共用同一份学习数据。
 - 环境。面向 64 位 Windows 10/11，依赖 .NET Framework 4.8 或以上和 [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download)。Windows 11 通常已带 WebView2。缺少运行时请按提示从微软安装。
 - 这一版没有代码签名，Windows 可能显示发布者未知。仅使用来源可信的文件，勿关闭系统安全保护。可用 PowerShell 的 Get-FileHash 对照下方 SHA-256。
 - 安装包和便携包为单独交付的构建产物。GitHub 的 Download ZIP 仅含源码，启动知阶.bat 继续作为网页版入口。
@@ -52,11 +52,11 @@ Windows 下在项目根目录复用已有环境。构建前确认打包目录没
 
 ## 验证范围
 
-Windows x64 环境使用已校验的依赖、ImageMagick 7 和 NSIS 3.11 构建。安装包解出的 738 个应用文件与便携包、构建目录逐一相同。桌面测试在 Windows 上直接运行打包的嵌入式 Python，Chromium 模拟 WebView2 消息，覆盖启动、七日安排、课程重点、关闭前草稿、重开、批改、资料备课与异议建议。未实测安装、卸载、快捷方式、原生 WebView2 窗口或真实模型。安装包未签名。
+Windows x64 环境使用已校验的依赖、ImageMagick 7 和 NSIS 3.11 构建。安装包解出的 740 个应用文件与便携包、构建目录逐一相同。桌面测试在 Windows 上直接运行打包的嵌入式 Python，Chromium 模拟 WebView2 消息，覆盖启动、七日安排、课程重点、关闭前草稿、重开、批改、资料备课与异议建议。未实测安装、卸载、快捷方式、原生 WebView2 窗口或真实模型。安装包未签名。
 
 本次构建 SHA-256
 
 ```text
-254cac980688e4fad4bbc5bb4263b6b2b65418e5e354d0325dc6ed47d2b08fd4  ZhiStep-0.3.0-Windows-x64-Setup.exe
-cc1c750656e568018854302cb8526d4665063e045af47bbdb04fa1776f1369d9  ZhiStep-0.3.0-Windows-x64-Portable.zip
+764690b06a92ec83971a5ca291ad8e0e1be3672cf1a438ba97875eca6246f5bf  ZhiStep-0.4.0-Windows-x64-Setup.exe
+aad2e6189b929a2242607e498036a19b7552cd41250be89aaaa05f97670183b2  ZhiStep-0.4.0-Windows-x64-Portable.zip
 ```

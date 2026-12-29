@@ -48,7 +48,7 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
     if (p.resume) return open(p.resume);
     if (["前置","阅读"].includes(kind) || (p.level === "C" && !kind))
       return navigate("focus/" + p.id);
-    if (p.launch) return execute(command("focus",{choice:p.id}));
+    if (p.launch) return execute(command("focus",{choice:p.id, diagnose:kind==="诊断", retest:kind==="复测"}));
     if (p.owner) {
       const original = await api("run/" + p.owner);
       if (original.provider === "deepseek") {
@@ -93,6 +93,16 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
       return t.checkpoint ? navigate("focus/" + t.point) : learn(lookup(t.point),t.kind);
     },
     learnPoint: id => learn(lookup(id)),
+    testPoint: id => learn(lookup(id),"诊断"),
+    skipWeek: () => save("skipWeek","",{},"recap"),
+    async annotate(i) {
+      const entry = plan.recap.errors[i];
+      await api("action",command("annotate",{target:entry.id, revision:entry.revision,
+        choice:entry.attempt, text:$("#reason"+i).value}));
+      await show("planner","recap");
+      document.getElementById("error"+i).open = true;
+      document.getElementById("error"+i).scrollIntoView({block:"center"});
+    },
     historyPoint: id => navigate("run/" + id),
     newReview: id => execute(command("revisit",{target:lookup(id).owner, first:lookup(id).unit,
                                                  budget:Number($("#reviewBudget").value)})),

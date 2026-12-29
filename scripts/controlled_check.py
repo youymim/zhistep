@@ -148,7 +148,7 @@ def exercise(browser, script, material):
         press(page, "下一题")
         draft.fill("未命中，等于就已经失效")
         press(page, "提交回答")
-        expect(page.get_by_text("本次独立完成", exact=True)).to_be_visible()
+        expect(page.get_by_text("本次独立完成 · 首次独立", exact=True)).to_be_visible()
         assert script.actions == ["plan", "lesson", "grade", "lesson", "grade"]
     press(page, "查看小结")
     expect(page.get_by_text("本课小结")).to_be_visible()

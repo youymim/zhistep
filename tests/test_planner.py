@@ -266,7 +266,12 @@ class Integration(unittest.TestCase):
         self.assertNotEqual(next_id,uid)
         self.move(next_id,"teach",order=[0],goals=["估算变化"])
         self.assertEqual(server.classroom(uid),old)
-        self.assertTrue(server.classroom(next_id)["seen"])
+        new = server.classroom(next_id)
+        self.assertFalse(new["seen"])
+        self.assertTrue(new["blind"])
+        self.assertIn("提前打印", new["task"]["exercise"])
+        self.move(next_id,"submit",text="4")
+        self.assertEqual(server.classroom(next_id)["state"],"passed")
         self.assertNotIn('"private"',json.dumps(server.planner_view()))
         self.assertNotIn('"criteria"',json.dumps(server.home()))
 
@@ -302,3 +307,67 @@ class Integration(unittest.TestCase):
         for data in [dict(minutes=[5000]*7),dict(minutes=[0]*5),dict(mode="x"),dict(deadline="invalid")]:
             self.assertRaises(Invalid,self.change,"preferences",**data)
         self.assertEqual(server.planner_view()["revision"],0)
+
+    def test_diagnosis_hides_content_until_explicit_help(self):
+        uid = self.send("focus", choice="append", diagnose=True)
+        self.move(uid, "draft", text="我的草稿")
+        r = server.classroom(uid)
+        self.assertTrue(r["blind"])
+        self.assertFalse(r["sources"] or r["options"] or r["task"]["explanation"])
+        for action in ("hint", "example", "solution"):
+            self.assertRaises(Invalid, self.move, uid, action)
+        self.assertRaises(Invalid, self.move, uid, "submit", choice="完整回答")
+        self.move(uid, "coach")
+        self.assertEqual(server.classroom(uid)["draft"], "我的草稿")
+        self.move(uid, "submit", text=CASES["append"][0]["answer"])
+        self.assertEqual(self.get("append")["label"], "受助完成")
+        self.assertTrue(server.planner_view()["recap"]["helped"])
+
+    def test_variants_and_delayed_success_recalculated_after_deletion(self):
+        old = self.send("focus", choice="append")
+        self.move(old, "submit", text=CASES["append"][0]["answer"])
+        self.move(old, "next")
+        with closing(server.connect()) as db, db:
+            run = server.get_run(db, old)
+            run["steps"][0]["events"][0]["day"] = planner.after(self.today, -1)
+            db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(run),old))
+        uid = self.send("focus", choice="append", retest=True)
+        self.assertIn("copy()",server.classroom(uid)["task"]["exercise"])
+        self.move(uid, "submit", text="[1]")
+        self.assertIn("延后复测通过",server.classroom(uid)["evidence"][0]["tags"])
+        self.assertEqual(self.get("append")["nextReview"],planner.after(self.today, 7))
+        self.move(old,"delete")
+        self.assertNotIn("延后复测通过",server.classroom(uid)["evidence"][0]["tags"])
+        another = self.send("focus", choice="append", retest=True)
+        self.assertIn("watch", server.classroom(another)["task"]["exercise"])
+
+    def test_recurring_reason_and_weekly_skip(self):
+        for i in range(2):
+            uid = self.send("focus",choice="append")
+            self.move(uid, "submit", text="[1, 2]")
+            self.move(uid, "skip")
+            self.move(uid, "next")
+        plan = server.planner_view()
+        self.assertEqual(next(t for t in tasks(plan) if t["point"]=="append")["kind"],"前置")
+        row = plan["recap"]["errors"][0]
+        self.assertEqual(row["reason"],"理由未说明")
+        self.move(uid,"annotate",choice=row["attempt"],text="边界遗漏")
+        updated = server.planner_view()["recap"]["errors"][0]
+        self.assertEqual((updated["reason"], updated["text"]), ("边界遗漏","[1, 2]"))
+        self.change("skipWeek")
+        self.assertTrue(server.planner_view()["recap"]["skipped"])
+        self.move(uid,"delete")
+        self.assertEqual(len(server.planner_view()["recap"]["errors"]),1)
+
+    def test_cart_three_individual_tasks_and_appeal(self):
+        uid = self.send("start",choice="cart")
+        for i, answer in enumerate(["result = cart.copy()", "[7]", "两个名字共享列表，append 修改原列表"],1):
+            self.assertEqual(server.classroom(uid)["number"],i)
+            self.move(uid,"submit",text=answer)
+            if i == 3:
+                self.move(uid,"appeal")
+                self.assertEqual(len(server.planner_view()["recap"]["independent"]),2)
+                self.move(uid,"retain")
+            self.move(uid,"next")
+        self.assertTrue(server.classroom(uid)["finished"])
+        self.assertEqual(len(server.planner_view()["recap"]["independent"]),3)

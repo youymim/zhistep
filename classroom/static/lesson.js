@@ -90,12 +90,12 @@ function renderControls(r) {
   if (!["open", "feedback"].includes(r.state)) {
     return `<div class="actions"><span class="muted">${r.evidence.at(-1).tags.join(" · ")}</span>${b("next", r.number === r.total ? "查看小结" : "下一题", "primary", "arrow")}</div>`;
   }
-  const help = `<div class="actions secondary">${r.hintLevel < 2 ? b("hint", "提示 " + (r.hintLevel + 1) + "/2", "", "hint") : ""}${b("ask", "追问", "", "chat")}${b("reveal", "看答案")}${b("skip", "跳过")}</div>`;
+  const help = r.blind ? `<div class="actions secondary">${b("coach","转入讲解 · 计受助","outline","hint")}${b("skip","跳过")}</div>` : `<div class="actions secondary">${r.hintLevel < 2 ? b("hint", "提示 " + (r.hintLevel + 1) + "/2", "", "hint") : ""}${b("ask", "追问", "", "chat")}${b("reveal", "看答案")}${b("skip", "跳过")}</div>`;
   if (r.state === "feedback")
     return `<div class="actions">${b("retry", "补充作答", "primary", "pen")}</div>${help}`;
   return `<div class="line"><label for="draft">你的回答</label><small id="save" role="status">${r.assisted ? "已受助" : r.seen ? "重复练习" : "草稿自动保存"}</small></div>
  <textarea id="draft" rows="3" maxlength="4000" placeholder="按题目要求作答…">${escape(r.draft)}</textarea>
- <div class="line submitrow"><small>${r.provider === "deepseek" ? "提交前将确认外发" : r.provider ? "仅核对整数输出" : "仅匹配预置回答"}</small><div class="actions">${r.provider ? "" : b("simulateMenu", "模拟作答", "outline")}${b("submit", "提交回答", "primary")}</div></div>${help}`;
+ <div class="line submitrow"><small>${r.provider === "deepseek" ? "提交前将确认外发" : r.provider ? "仅核对整数" : "仅匹配预置回答"}</small><div class="actions">${r.provider || r.blind ? "" : b("simulateMenu", "模拟作答", "outline")}${b("submit", "提交回答", "primary")}</div></div>${help}`;
 }
 export function lesson(r) {
   if (r.paused || r.finished)
@@ -107,8 +107,8 @@ export function lesson(r) {
   const eligible = events.findLast((e) => e.verdict);
   return `<div class="narrow classroom"><div class="line crumb"><span>${escape(r.name)}</span><strong>第 ${r.number} / ${r.total} 题</strong></div>
  <section class="card">
- <div class="line"><span class="goal">${icon("book")}${escape(r.goal)}</span>${button("sources", "出处", "link")}</div>
- <h1>${escape(r.title)}</h1><p class="intro quoted">${escape(r.task.explanation).replace(/(x = \[5\]|y = x|append|y = \[7\]|copy\(\))/g, "<code>$1</code>")}</p>
+ <div class="line"><span class="goal">${icon("book")}${escape(r.goal)}</span>${r.blind ? "" : button("sources", "出处", "link")}</div>
+ <h1>${escape(r.title)}</h1>${r.seen ? "<small>已见题型与原题相同，仅作重复练习。</small>" : ""}<p class="intro quoted">${escape(r.task.explanation).replace(/(x = \[5\]|y = x|append|y = \[7\]|copy\(\))/g, "<code>$1</code>")}</p>
  ${r.provider ? `<small>3–6 分钟 · 代码仅静态分析 · 完成本题即可暂停</small>` + materialExercise(r.task.exercise) : codeblock(r.task.exercise)}
  <div aria-live="polite">${events.map((e) => record(e, eligible === e && !["void", "pending", "skipped"].includes(r.state))).join("")}</div>
  ${renderControls(r)}</section>

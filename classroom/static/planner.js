@@ -88,6 +88,7 @@ function inventory(plan) {
         <br>证据　${e(p.label)}${p.mark ? " · " + p.mark + " 自记完成" : ""}
         ${p.related.map(k => `<br>关联　${e(label(point(plan,k)))} · ${e(point(plan,k).location)}`).join("")}</p>
         <div class="actions">${b("editPoint", "调整重点", "outline", "", p.id)}
+        ${p.launch && !p.resume ? b("testPoint","我会了，先测我","outline","",p.id) : ""}
         ${b("learnPoint", p.resume ? "回到课堂" : "单独补学", "link", "", p.id)}
         ${p.evidenceRun ? b("historyPoint", "查看证据", "link", "", p.evidenceRun) : ""}
         ${p.mark ? b("unmark","撤销自记","link","",p.id) : ""}
@@ -115,8 +116,8 @@ function settings(plan) {
 export function calendar(plan, tabName="agenda", index=0) {
   return `<div class="planning">${back()}<div class="line"><h1>学习计划</h1>${b("newPoint","添加任务","outline","pen")}</div>
     <p class="muted">${e(plan.prefs.goal || "岗位未定，优先共通能力")} · ${plan.prefs.mode} · <span class="rangeLabel">${plan.prefs.deadline ? "截止 " + plan.prefs.deadline : "滚动七天"}</span></p>
-    <div class="tabs">${tab("agenda",tabName,"七日安排")}${tab("points",tabName,"课程重点")}${tab("settings",tabName,"时间与目标")}</div>
-    ${tabName === "settings" ? settings(plan) : tabName === "points" ? inventory(plan) : agenda(plan,index)}</div>`;
+    <div class="tabs">${tab("agenda",tabName,"七日安排")}${tab("points",tabName,"课程重点")}${tab("settings",tabName,"时间与目标")}${tab("recap",tabName,"错题与周回顾")}</div>
+    ${tabName === "recap" ? reflection(plan.recap) : tabName === "settings" ? settings(plan) : tabName === "points" ? inventory(plan) : agenda(plan,index)}</div>`;
 }
 
 export function editPoint(plan, id) {
@@ -165,4 +166,29 @@ export function focusCard(p, task, excerpt) {
     <small>${task.checkpoint ? "原课堂保持不变，下次可接着学习。" : e(p.location || p.chapter) + " · 自记只表示做过，不算独立通过。"}</small>
     <div class="actions">${task.checkpoint ? b("calendar","保留进度，回到计划","primary") : b("mark","记为完成","primary","check",p.id) + b("calendar","暂停","outline","pause")}</div>
     </section></div>`;
+}
+
+function reflection(data) {
+  const evidence = (r, extra="", id="") => `<details class="saved" ${id}>
+    <summary>${e(r.title)} · ${r.day} ${r.simulated ? "· 模拟" : ""}<small>${e(r.course)} · 第 ${r.number} 题 · 第 ${r.sequence} 次作答</small></summary>
+    <p class="quoted">${e(r.task)}</p><strong>我的原答</strong><p class="quoted">${e(r.text)}</p>
+    <p>${e(r.feedback)} · ${e(r.label)}</p>${extra}
+    ${b("historyPoint","查看课堂","link","",r.id)}</details>`;
+  const group = rows => rows.map(r => evidence(r)).join("") || "<p>尚未验证</p>";
+  const suggestion = !data.practice.length ? "" : data.practice[0].label === "本次独立完成"
+    ? "少重复已经答对的原题，改做一个新场景。"
+    : "少开一节新课，先重现下面的例子，再独立换题。";
+  return `<section class="card schedule">
+    ${data.skipped ? "<p>本周回顾已跳过。</p>" : `<div class="line"><h2>本周回顾</h2>${b("skipWeek","本周跳过","link")}</div>
+    <small>自 ${data.week} 起 · 展开可核对原答</small>
+    <h3>能独立做什么</h3>${group(data.independent)}
+    <h3>哪里仍靠提示</h3>${group(data.helped)}
+    <h3>下周少学什么、多做什么</h3>${suggestion}${group(data.practice)}`}
+    <h2>错题与待复查 · ${data.errors.length}</h2>
+    <p>保留每次原答。自行标注原因只影响复习建议，判定有误请在课堂提出异议。</p>
+    ${data.errors.map((r,i) => evidence(r, `<strong>${r.selfTagged ? "自记 · " : ""}${e(r.reason)}</strong>
+      <p>${e(r.remedy)}</p>${r.editable ? `<label>我认为的原因<select id="reason${i}">
+      ${Object.keys(data.reasons).map(k => `<option ${k === r.reason ? "selected" : ""}>${e(k)}</option>`).join("")}
+      </select></label>${b("annotate","保存原因","outline","",i)}` : ""}`, `id="error${i}"`)).join("") || "<p>暂无错题。</p>"}
+  </section>`;
 }

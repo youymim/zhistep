@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import generation, planning, providers, study
+from . import generation, planning, providers, reflection, study
 from .engine import Invalid, present, public, require, start, transition
 from .lessons import CATALOG
 from .materials import split_source
@@ -152,14 +152,18 @@ def home():
 @app.get("/api/planner")
 def planner_view():
     with closing(connect()) as db:
-        return planning.view(db, history(db))
+        runs = history(db)
+        plan = planning.view(db, runs)
+        _, data = planning.read(db)
+        plan["recap"] = reflection.recap(runs, plan["today"], data.get("skipWeek"))
+        return plan
 
 
 @app.get("/api/run/{target}")
 def classroom(target: UUID):
     with closing(connect()) as db:
         run = get_run(db, str(target))
-        data = public(run, history(db) if run["course"] == "review" else ())
+        data = public(run, history(db))
         _, preferences = planning.read(db)
         days, times, _ = planning.periods(db, preferences, datetime.now().date().isoformat())
         data["remaining"] = max(0, days[0]["capacity"] * 60 - times["active"])
@@ -184,6 +188,8 @@ class Command(BaseModel):
     text: str = Field(default="", max_length=200_000)
     first: int = 1
     last: int = 1
+    diagnose: bool = Field(default=False, strict=True)
+    retest: bool = Field(default=False, strict=True)
     consent: bool = Field(default=False, strict=True)
     budget: int = Field(default=0, ge=0, le=100)
     limit: int = Field(default=10, ge=1, le=20)
@@ -253,7 +259,7 @@ def act(cmd: Command):
             planning.log_time(db, cmd, get_run(db, str(cmd.target)) if cmd.target else None)
             return {"id": str(cmd.token)}
         if cmd.action in ("preferences", "today", "adjustTime", "addPoint", "pointRule",
-                          "restorePoint", "markPoint", "removePoint"):
+                          "restorePoint", "markPoint", "removePoint", "skipWeek"):
             key = planning.update(db, history(db), cmd, get_source)
             db.execute("INSERT INTO requests VALUES(?,?)", (str(cmd.token), key))
             return {"id": key}
@@ -270,6 +276,7 @@ def act(cmd: Command):
                 previous = history(db)
                 run = start(course, previous)
                 run.update(id=target, keys=[cmd.choice], steps=[], duration="约 3–6 分钟")
+                run["mode"] = "review" if cmd.retest else "diagnose" if cmd.diagnose else ""
                 present(run, previous)
             elif cmd.action == "revisit":
                 old = get_run(db, target)
@@ -286,7 +293,10 @@ def act(cmd: Command):
                 run = get_run(db, target)
                 if run["revision"] != cmd.revision:
                     return error("另一页面已更新课堂。请先复制草稿，再刷新确认进度。", 409)
-                if cmd.action == "cancel":
+                if cmd.action == "annotate":
+                    reflection.annotate(run, cmd)
+                    run["revision"] += 1
+                elif cmd.action == "cancel":
                     require(run["course"] == "material")
                     run["revision"] += 1
                 elif run["course"] == "material" and cmd.action not in ("delete", "pause", "resume"):

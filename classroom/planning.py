@@ -1,5 +1,5 @@
 """Build the local planning view from preferences, lesson evidence and measured time."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime
 from hashlib import sha256
 import json
@@ -9,8 +9,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import planner
-from .engine import Invalid, attempts, require, status
+from . import planner, reflection
+from .engine import Invalid, attempts, delayed, require, status
 from .lessons import CATALOG, LESSONS
 
 SCHEMA = """
@@ -26,6 +26,9 @@ DEFAULTS = {
     "bind": ("python", "A", 2, 4, "练习", ["append"], "区分重新绑定和修改"),
     "repair": ("python", "S", 3, 6, "项目", ["append", "bind"], "把概念用于排错"),
     "cpp": ("cpp", "A", 2, 4, "新课", [], "练习跟踪变量，不预设目标岗位"),
+    "patch": ("cart", "A", 2, 4, "项目", [], "独立提交修复"),
+    "counter": ("cart", "A", 2, 3, "项目", ["patch"], "构造边界反例"),
+    "cause": ("cart", "A", 2, 3, "项目", ["counter"], "向同事解释原因"),
     "review": ("review", "A", 2, 4, "复测", ["repair"], "延后检查能否迁移到另一个函数"),
 }
 
@@ -83,9 +86,11 @@ def validate_date(value):
         require(date.fromisoformat(value).isoformat() == value, "日期格式有误。")
 
 
-def base_points():
+def base_points(cart=False):
     points = {}
     for key, (course, level, low, high, kind, deps, reason) in DEFAULTS.items():
+        if course == "cart" and not cart:
+            continue
         lesson = LESSONS[key]
         points[key] = dict(id=key, title=lesson["title"], course=CATALOG[course][0],
                            chapter="课堂示例", location="、".join(s["id"] for s in lesson["sources"]),
@@ -118,7 +123,8 @@ def material_points(points, run):
 
 
 def collect(runs, data, today):
-    points = base_points()
+    points = base_points(any(r["course"] == "cart" for r in runs))
+    counts = defaultdict(Counter)
     points.update({k: p.copy() for k, p in data["extra"].items()})
     # Newest observations take precedence, including a pending or invalidated attempt.
     for run in runs:
@@ -126,12 +132,14 @@ def collect(runs, data, today):
             material_points(points, run)
         for i, step in enumerate(run["steps"]):
             p = points[topic(run, i)]
+            reflection.recurring(step, counts[p["id"]])
             answers = attempts(step)
             if answers or step["state"] not in ("open", "feedback"):
                 when = step.get("settled", answers[-1]["day"] if answers else "")
                 # Resuming an older classroom must not move its evidence ahead of a newer day.
                 if "label" not in p or when > p["when"]:
                     p["label"] = status(step)
+                    p["delayed"] = delayed(step, runs)
                     p["when"] = when
                     p["evidenceRun"] = run["id"]
         if not run["finished"]:
@@ -141,6 +149,9 @@ def collect(runs, data, today):
                 current["resume"] = run["id"]
                 current["closing"] = bool(run["steps"] and run["steps"][-1]["state"]
                                           in ("shown", "passed", "void", "skipped"))
+    for k, tally in counts.items():
+        if tally and tally.most_common(1)[0][1] >= 2 and points[k].get("label") != "本次独立完成":
+            points[k]["repairFirst"] = reflection.REMEDY[tally.most_common(1)[0][0]]
     return points
 
 
@@ -181,9 +192,13 @@ def enrich(points, data, today, samples):
             label = p["label"]
             p["weak"] = label not in ("尚未验证", "本次独立完成")
             due = planner.review_day(label, p["when"], p["level"]) if p["when"] else ""
+            if p.get("delayed"):
+                due = planner.after(p["when"], 7)
             if not p["when"] and p["weak"]:
                 due = today  # Legacy skips lack a timestamp. Make them eligible immediately.
-            if p["mark"] and p["mark"] >= p["when"]:
+            if p["mark"] and p.get("repairFirst"):
+                due = planner.after(p["mark"], 1)
+            elif p["mark"] and p["mark"] >= p["when"]:
                 due = planner.after(p["mark"], 1) if p["level"] == "S" else ""
             p["nextReview"] = p["due"] or due
             p["done"] = bool((p["mark"] or label == "本次独立完成") and not p["nextReview"])
@@ -217,6 +232,9 @@ def tasks_for(points, runs, today):
                    else "按复测日期检验能否独立完成")
             if p["when"] and p["level"] == "S" and not p["weak"]:
                 why = "核心能力已独立作答，延后复测"
+        if p.get("repairFirst") and not p.get("resume") and not p["mark"]:
+            kind, minutes, stop = "前置", min(3, minutes), p["repairFirst"]
+            why = "同类错误出现至少两次，先补基础，再换题验证"
         if p.get("resume"):
             if p.get("closing"):
                 minutes, stop = 1, "核对反馈并决定下一步"
@@ -309,7 +327,9 @@ def update(db, runs, cmd, get_source):
     try:
         payload = json.loads(cmd.text)
         require(isinstance(payload, dict))
-        if cmd.action == "preferences":
+        if cmd.action == "skipWeek":
+            data["skipWeek"] = reflection.monday(today)
+        elif cmd.action == "preferences":
             prefs = Preferences.model_validate(payload)
             require(prefs.mode in planner.MODES and all(0 <= m <= 1440 for m in prefs.minutes),
                     "每日可用时间应在 0–1440 分钟之间。")

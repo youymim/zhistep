@@ -390,12 +390,13 @@ async function act(action, value) {
         unit.nextElementSibling.after(unit);
       return;
     }
+    case "diagnoseUnit":
     case "direct":
     case "teach": {
       const units = [...document.querySelectorAll(".unit")];
       const selected = units.slice(units.findIndex(u => u.dataset.index === value));
       if (action === "direct" && !$("#objective").value.trim()) return alertUser("请先写下具体问题。");
-      return go("teach", { target: run.id, revision: run.revision,
+      return go("teach", { diagnose: action === "diagnoseUnit", target: run.id, revision: run.revision,
         text: action === "direct" ? $("#objective").value : "",
         order: selected.map(u => Number(u.dataset.index)),
         goals: selected.map(u => u.querySelector("input").value),

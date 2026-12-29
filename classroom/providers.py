@@ -125,6 +125,24 @@ class FakeProvider:
         parsed = parse(source)
         require(parsed, "请选取一段完整的整数更新代码。")
         code, value = parsed
+        if data.get("mode") == "review":
+            lines = code.splitlines()
+            name = lines[0].split("=")[0].strip()
+            if data["prior_tasks"][0].startswith("提前打印"):
+                question = f"倒推初值。若最终打印 {value}，第一行应给 {name} 赋哪个整数？"
+                value = int(lines[0].split("=")[1])
+                lines[0] = name + " = ?"
+                hint = "从最后一笔变化开始，按相反顺序撤销每次更新。"
+            else:
+                question = "提前打印。把 print 移到最后一次更新之前，屏幕会出现哪个整数？"
+                lines[-1], lines[-2] = lines[-2], lines[-1]
+                value = parse(dict(text="\n".join(lines[:-1]), kind="text"))[1] if len(lines) > 3 else int(lines[0].split("=")[1])
+                hint = "画一条线标记打印时刻，只保留这之前的更新。"
+            return dict(public=dict(explanation="观察操作顺序。", source_ids=[source["id"]],
+                                    exercise=question + "\n\n```python\n" + "\n".join(lines) + "\n```"),
+                        private=dict(solution=f"{hint} 得到 {value}。",
+                                     criteria=[dict(id="R1", requirement=question, accept=str(value))],
+                                     hints=["先确定已知值与所求值的位置。", hint], trap="混淆观察时刻"))
         return dict(public=dict(
             explanation="每次更新都从上一次保存的值开始。比如余额为 4，增加 3 后，下一笔操作从 7 开始。试着在纸上为每行留一个格子。",
             exercise="这段 Python 3 代码最后打印哪个整数？只写输出即可。\n\n```python\n" + code + "\n```",
@@ -141,8 +159,8 @@ class FakeProvider:
         ok = int(match[1]) == int(data["item"]["private"]["criteria"][0]["accept"])
         return dict(verdict="correct" if ok else "incorrect",
                     checks=[dict(id="R1", status="met" if ok else "contradicted", quote=match[1])],
-                    feedback="输出正确，已核对最后一次更新。" if ok else "这个数与逐行计算不符。请从初值开始，每次更新都记下新值。",
-                    focus="" if ok else "最终值")
+                    feedback="整数正确，已按题目核对。" if ok else "这个数与逐行计算不符。请检查所求值对应的时刻。",
+                    focus="" if ok else "整数变化")
 
     def clarify(self, data):
         return dict(reply="离线预设示例：想象一张只写一个数的便签。每次更新后擦去旧数，下一行从便签上的新数开始。",

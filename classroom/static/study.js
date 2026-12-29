@@ -39,7 +39,7 @@ export function planning(r) {
     <label>学习目标 · ${escape(unit.source_ids.join("、"))}<input maxlength="300" value="${escape(unit.goal)}"></label>
     <small>${escape(unit.task)} · 前置　${escape(unit.requires.join("、") || "无")}</small>
     <div class="actions">${button("up", "上移", "", "", i)}${button("down", "下移", "", "", i)}
-    ${button("teach", "从这里开始", "primary", "arrow", i)}</div></div>`).join("");
+    ${button("diagnoseUnit", "我会了，先测我", "outline", "", i)}${button("teach", "从这里开始", "primary", "arrow", i)}</div></div>`).join("");
   return `<div class="narrow"><a class="back" href="#home">${icon("back")}首页</a>
     <section class="card"><div class="line"><strong>${escape(r.name)}</strong>${button("sources", "选段", "link")}</div>
     <h1>${cards ? "选择起点" : "准备一节短课"}</h1>
