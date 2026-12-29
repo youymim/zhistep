@@ -54,10 +54,10 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
       if (original.provider === "deepseek") {
         modal("新一轮练习", `<p>复用所选片段和目标，新建课堂。不会覆盖旧作答，发送前仍需确认。</p>
           <label>新课预算（美分）<input type="number" min="1" max="100" id="reviewBudget"></label>
-          ${button("newReview","创建复测课堂","primary","",p.id)}`);
+          ${button("newReview",p.evidenceRun ? "创建复测课堂" : "创建单目标课堂","primary","",p.id)}`);
         return;
       }
-      return execute(command("revisit",{target:p.owner, first:p.unit}));
+      return execute(command("revisit",{target:p.owner, first:p.unit, choice:p.id}));
     }
     return navigate("focus/" + p.id);
   }
@@ -88,6 +88,13 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
       if (!task || task.point !== t.point) return navigate("planner");
       return learn(lookup(task.point), task.kind);
     },
+    async deferReview(id, dashboard) {
+      plan = await api("planner");
+      const task = plan.days[0].tasks[0];
+      if (task?.point !== id || task.kind !== "复测" || dashboard.planRevision !== plan.revision)
+        return navigate("home");
+      return save("deferReview",id,{},"home");
+    },
     doTask: i => {
       const t = plan.days[0].tasks[Number(i)];
       return t.checkpoint ? navigate("focus/" + t.point) : learn(lookup(t.point),t.kind);
@@ -104,7 +111,7 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
       document.getElementById("error"+i).scrollIntoView({block:"center"});
     },
     historyPoint: id => navigate("run/" + id),
-    newReview: id => execute(command("revisit",{target:lookup(id).owner, first:lookup(id).unit,
+    newReview: id => execute(command("revisit",{target:lookup(id).owner, first:lookup(id).unit, choice:id,
                                                  budget:Number($("#reviewBudget").value)})),
     newPoint: () => create({}),
     jobPoint: i => {

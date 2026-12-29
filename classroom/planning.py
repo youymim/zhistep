@@ -1,7 +1,6 @@
 """Build the local planning view from preferences, lesson evidence and measured time."""
 from collections import Counter, defaultdict
 from datetime import date, datetime
-from hashlib import sha256
 import json
 from math import ceil
 import time
@@ -9,7 +8,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import planner, reflection
+from . import planner, reflection, study
 from .engine import Invalid, attempts, delayed, require, status
 from .lessons import CATALOG, LESSONS
 
@@ -104,13 +103,11 @@ def topic(run, index):
         return run["keys"][index]
     if not run["units"]:
         return "prepare-" + run["id"]
-    unit = run["units"][index]
-    identity = [run["sourceId"], unit["source_ids"], unit["goal"], unit["task"]]
-    return "unit-" + sha256(json.dumps(identity).encode()).hexdigest()[:24]
+    return study.unit_id(run, index)
 
 
 def material_points(points, run):
-    for i, unit in enumerate(run["units"] or [None]):
+    for i, unit in enumerate(study.catalog(run) or [None]):
         key = topic(run, i)
         ids = unit["source_ids"] if unit else [s["id"] for s in run["sources"]]
         points.setdefault(key, dict(
@@ -142,6 +139,9 @@ def collect(runs, data, today):
                     p["delayed"] = delayed(step, runs)
                     p["when"] = when
                     p["evidenceRun"] = run["id"]
+                    if run["course"] == "material":
+                        # A newer unstarted plan must not erase the prior task used for review.
+                        p.update(owner=run["id"], unit=i, title=run["units"][i]["goal"])
         if not run["finished"]:
             i = max(0, len(run["steps"]) - 1)
             current = points[topic(run, i)]
@@ -371,6 +371,15 @@ def update(db, runs, cmd, get_source):
                 data["rules"][key] = rule.model_dump(exclude_none=True)
                 if rule.share:
                     enrich(points, data, today, {})
+            elif cmd.action == "deferReview":
+                enrich(points, data, today, {})
+                for keys in group_points(points).values():
+                    if key in keys:
+                        for member in keys:
+                            p = points[member]
+                            if member == key or (p["nextReview"] and p["nextReview"] <= today):
+                                data["rules"].setdefault(member, {})["due"] = planner.after(today, 1)
+                        break
             elif cmd.action == "restorePoint":
                 data["rules"].pop(key, None)
             elif cmd.action == "markPoint":

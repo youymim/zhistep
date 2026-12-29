@@ -108,8 +108,9 @@ def delayed(step, previous):
     return any(old["lesson"]["key"] != step["lesson"]["key"]
                and old["state"] not in ("pending", "void")
                and any(not a["simulated"] and a["day"] < attempts(step)[0]["day"] for a in attempts(old))
-               for past in previous for old in past["steps"]
-               if old["lesson"]["key"] in step.get("priorKeys", []))
+               for past in previous for index, old in enumerate(past["steps"])
+               if old["lesson"]["key"] in step.get("priorKeys", [])
+               and (not step.get("reviewOf") or step["reviewOf"] == [past.get("id"), index]))
 
 
 def evidence(run, previous=()):
@@ -148,9 +149,12 @@ def evidence(run, previous=()):
 
 def public(run, previous=()):
     if not run["steps"]:
+        review = bool(run.get("prior"))
         return {k: run[k] for k in ("id", "course", "name", "revision", "paused", "finished",
-                                    "duration", "units", "provider", "sources")} | dict(
-            number=0, total=len(run["units"]), state="planning", title="准备小节", evidence=[])
+                                    "duration", "units", "provider")} | dict(
+            reviewReady=review, sources=[] if review else run["sources"],
+            number=0, total=len(run["units"]), state="planning",
+            title="准备变式复测" if review else "准备小节", evidence=[])
     step = run["steps"][-1]
     lesson = step["lesson"]
     hidden = blind(step)

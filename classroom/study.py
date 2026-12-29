@@ -1,5 +1,7 @@
 """Material classrooms use frozen excerpts and the existing plan/lesson/grade contracts."""
 from hashlib import sha256
+import json
+import re
 from uuid import uuid4
 
 import appeals
@@ -26,14 +28,50 @@ def prepare(source, cmd):
                 steps=[], units=[], keys=[], revision=0, paused=False, finished=False)
 
 
+def catalog(run):
+    """Steps index only the active prefix. Parked units still belong to the plan."""
+    return run["units"] + run.get("parked", [])
+
+
+def unit_id(run, index):
+    if run.get("unitIds"):
+        return run["unitIds"][index]
+    unit = catalog(run)[index]
+    # Preserve the 0.6 identity for existing runs and freeze it before any edits.
+    identity = [run["sourceId"], unit["source_ids"], unit["goal"], unit["task"]]
+    return "unit-" + sha256(json.dumps(identity).encode()).hexdigest()[:24]
+
+
+def select_units(run, cmd):
+    units = run["units"]
+    require(cmd.order and len(cmd.order) == len(cmd.goals) == len(set(cmd.order)))
+    require(all(0 <= i < len(units) for i in cmd.order))
+    require(1 <= cmd.first <= len(cmd.order))
+    require(all(g.strip() and len(g) <= 300 for g in cmd.goals), "每个目标请填写 1–300 字。")
+    if run.get("prior"):
+        require(cmd.goals == [units[0]["goal"]], "复测沿用原目标，修改目标请另开新课。")
+    names = dict(zip(cmd.order, cmd.goals))
+    split = cmd.first - 1
+    active = cmd.order[split:]
+    parked = cmd.order[:split] + [i for i in range(len(units)) if i not in names]
+    ids = [unit_id(run, i) for i in active + parked]
+    updated = [units[i] | {"goal": names.get(i, units[i]["goal"]).strip()} for i in active + parked]
+    run.update(units=updated[:len(active)], parked=updated[len(active):], unitIds=ids)
+
+
 def revisit(old, cmd):
-    unit = old["units"][cmd.first]
+    units = catalog(old)
+    require(0 <= cmd.first < len(units))
+    key = unit_id(old, cmd.first)
+    require(not cmd.choice or cmd.choice == key, "目标顺序已变动，请刷新计划。")
+    unit = units[cmd.first]
     require(old["provider"] == "offline" or cmd.budget > 0, "请为新一轮复测设置预算。")
     # A fresh review is scoped to one target, even when its original course had several.
     prior = [s["lesson"]["item"]["public"]["exercise"][:300]
              for s in old["steps"][cmd.first:cmd.first + 1]]
     keys = [s["lesson"]["key"] for s in old["steps"][cmd.first:cmd.first + 1]]
     return dict(course="material", priorKeys=keys, name=old["name"], sourceId=old["sourceId"],
+                unitIds=[key], reviewOf=[old["id"], cmd.first] if prior else None,
                 sources=related(old, unit["source_ids"]), provider=old["provider"],
                 budget=cmd.budget, limit=cmd.limit, duration=old["duration"], prior=prior, reviewGoal=unit["goal"],
                 steps=[], units=[unit], keys=[], revision=0, paused=False, finished=False)
@@ -43,12 +81,29 @@ def related(run, ids):
     return [s for s in run["sources"] if s["id"] in ids]
 
 
+def structure(exercise):
+    """Conservative check for renaming or changing literals, not semantic equivalence."""
+    parts = exercise.casefold().split("```")
+    names = {}
+
+    def rename(match):
+        name = match[0]
+        if name in {"if", "else", "for", "in", "while", "def", "return", "print",
+                    "int", "cout", "true", "false", "python", "cpp", "and", "or", "not"}:
+            return name
+        return names.setdefault(name, f"@{len(names)}")
+
+    for i in range(1, len(parts), 2):
+        parts[i] = re.sub(r"(?<![.\w])[a-z_]\w*(?![\w(])", rename, parts[i])
+    return re.sub(r"\s+", "", re.sub(r"(?<![@\d])\d+", "#", "```".join(parts)))
+
+
 def teach(run, previous, ask):
     unit = run["units"][len(run["steps"])]
     sources = related(run, unit["source_ids"])
     data = dict(unit=unit, level="初学", mode=run.get("mode", "teach"), sources=sources, gap="",
                 prior_tasks=[s["lesson"]["item"]["public"]["exercise"][:160] for s in run["steps"]])
-    if run.get("prior") and unit["goal"] == run.get("reviewGoal"):
+    if run.get("prior"):
         data.update(mode="review", prior_tasks=run["prior"])
     item = ask("lesson", data)
     exercise = item["public"]["exercise"]
@@ -59,8 +114,16 @@ def teach(run, previous, ask):
     mode = data["mode"] if data["mode"] != "teach" else ""
     if mode == "review":
         require(exercise[:300] not in run["prior"], "复测题重复，未入课。可换目标或稍后重试。")
+        if run["provider"] == "deepseek":
+            shape = structure(exercise)
+            repeated = any(
+                structure(old["lesson"]["item"]["public"]["exercise"]) == shape
+                for past in previous if past.get("sourceId") == run["sourceId"]
+                for i, old in enumerate(past["steps"]) if unit_id(past, i) == unit_id(run, 0)
+            )
+            require(not (seen or repeated), "复测题与已见题重复或仅替换了数值和变量，未记成绩。请换题重试。")
     run["steps"].append(dict(lesson=lesson, events=[], draft="", state="open", seen=seen,
-                             mode=mode, priorKeys=run.get("priorKeys", [])))
+                             mode=mode, priorKeys=run.get("priorKeys", []), reviewOf=run.get("reviewOf")))
 
 
 def review(step, ask):
@@ -95,16 +158,17 @@ def change(run, cmd, previous, ask):
     if action == "teach":
         require(not run["steps"])
         if text.strip():
+            require(not run.get("prior"), "复测请使用原目标。")
             require(run["provider"] == "deepseek" and len(run["sources"]) <= 6,
                     "从问题直接开课需要 DeepSeek，请选至多 6 段。")
+            existing = catalog(run)
+            run["unitIds"] = [unit_id(run, i) for i in range(len(existing))]
+            run["parked"] = existing
             run["units"] = [dict(goal=text.strip(), requires=[], task="回答一个具体问题",
                                  source_ids=[s["id"] for s in run["sources"]])]
+            run["unitIds"].insert(0, unit_id(run | {"unitIds": []}, 0))
         else:
-            units = run["units"]
-            require(cmd.order and len(cmd.order) == len(cmd.goals) == len(set(cmd.order)))
-            require(all(0 <= i < len(units) for i in cmd.order))
-            require(all(g.strip() and len(g) <= 300 for g in cmd.goals), "每个目标请填写 1–300 字。")
-            run["units"] = [units[i] | {"goal": g.strip()} for i, g in zip(cmd.order, cmd.goals)]
+            select_units(run, cmd)
         if cmd.diagnose:
             run["mode"] = "diagnose"
         run["keys"] = list(range(len(run["units"])))

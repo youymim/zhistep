@@ -35,6 +35,15 @@ export function usage(r) {
 }
 
 export function planning(r) {
+  if (r.reviewReady) {
+    const unit = r.units[0];
+    return `<div class="narrow"><a class="back" href="#home">${icon("back")}首页</a>
+      <section class="card"><small>${escape(r.name)} · ${escape(unit.source_ids.join("、"))}</small>
+      <h1>变式复测</h1><h2>${escape(unit.goal)}</h2>
+      <p>本轮只测这个目标，约 3–6 分钟。先独立尝试，随时可以转入讲解。</p>
+      ${button("beginReview","开始变式复测","primary","arrow")}
+      <div class="meter">${usage(r)}</div></section></div>`;
+  }
   const cards = r.units.map((unit, i) => `<div class="saved unit" data-index="${i}">
     <label>学习目标 · ${escape(unit.source_ids.join("、"))}<input maxlength="300" value="${escape(unit.goal)}"></label>
     <small>${escape(unit.task)} · 前置　${escape(unit.requires.join("、") || "无")}</small>
@@ -43,7 +52,7 @@ export function planning(r) {
   return `<div class="narrow"><a class="back" href="#home">${icon("back")}首页</a>
     <section class="card"><div class="line"><strong>${escape(r.name)}</strong>${button("sources", "选段", "link")}</div>
     <h1>${cards ? "选择起点" : "准备一节短课"}</h1>
-    <p>${cards ? "可编辑目标、调整顺序。本轮从选中目标学到最后，每题约 3–6 分钟。" : "从选段中找出 1–3 个练习目标，再决定从哪里开始。"}</p>
+    <p>${cards ? "可编辑目标、调整顺序。从选中目标学到最后，每题约 3–6 分钟。前面的目标保留在「课程重点」，可单独补学。" : "从选段中找出 1–3 个练习目标，再决定从哪里开始。"}</p>
     ${cards || button("plan", "生成小节计划", "primary", "layers")}
     ${r.provider === "deepseek" && r.sources.length <= 6 ? `<details class="saved"><summary>我有具体问题</summary>
       <textarea id="objective" rows="2" maxlength="300" aria-label="具体问题"></textarea>${button("direct", "直接出一题", "outline")}</details>` : ""}
@@ -90,6 +99,6 @@ export function confirmSend(r, cmd) {
     recheck: "相关选段、原题与原答盲评，再附原判和已保存异议复核（两次调用）",
   }[cmd.action];
   if (!detail) return true;
-  cmd.consent = confirm(`发送至 DeepSeek？\n${detail}。${r.sources?.some(s => s.page) ? "选段含文件页序、标题和印刷页码等标注。不会发送 PDF 文件。" : ""}\n每个动作生成异常最多重试一次。本课上限 ${r.usage.limit} 次、预算 ${r.usage.budget} 美分。取消不会发送。`);
+  cmd.consent = confirm(`发送至 DeepSeek？\n${detail}。${r.reviewReady ? "复测沿用原选段和页码等标注。" : r.sources?.some(s => s.page) ? "选段含文件页序、标题和印刷页码等标注。不会发送 PDF 文件。" : ""}\n每个动作生成异常最多重试一次。本课上限 ${r.usage.limit} 次、预算 ${r.usage.budget} 美分。取消不会发送。`);
   return cmd.consent;
 }

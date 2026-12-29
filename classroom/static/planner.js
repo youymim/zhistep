@@ -28,6 +28,7 @@ export function todayCard(data) {
       <p class="step">${paused ? "已暂停 · " : ""}${e(task.why)}。<br>${e(task.stop)}，就可以停下。</p>`
       : `<p class="step">${current ? "已为你保留课堂和草稿，随时可以回来。" : "没有合适的待办。可调整时间，或在计划里加入下一门课。"}</p>`}
     <div class="actions">${task ? b("continue", "继续学习", "primary continue", "arrow") : ""}
+    ${task?.kind === "复测" ? b("deferReview","推迟到明天","link","",task.point) : ""}
     ${b("calendar", "学习计划", task ? "outline" : "primary", "list")}
     ${current && !task?.current ? b("open", "回到上次课堂", "link", "", current.id) : ""}</div>
     </div></section>`;
@@ -89,7 +90,7 @@ function inventory(plan) {
         ${p.related.map(k => `<br>关联　${e(label(point(plan,k)))} · ${e(point(plan,k).location)}`).join("")}</p>
         <div class="actions">${b("editPoint", "调整重点", "outline", "", p.id)}
         ${p.launch && !p.resume ? b("testPoint","我会了，先测我","outline","",p.id) : ""}
-        ${b("learnPoint", p.resume ? "回到课堂" : "单独补学", "link", "", p.id)}
+        ${b("learnPoint", p.resume ? "回到课堂" : p.owner && p.evidenceRun ? "变式复测" : "单独补学", "link", "", p.id)}
         ${p.evidenceRun ? b("historyPoint", "查看证据", "link", "", p.evidenceRun) : ""}
         ${p.mark ? b("unmark","撤销自记","link","",p.id) : ""}
         ${p.id.startsWith("own-") ? b("removePoint","移除","danger","",p.id) : ""}</div></details>`).join("")}`).join("")}</section>`;

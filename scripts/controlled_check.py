@@ -1,4 +1,5 @@
 """Run the actual UI, desktop dispatcher and DeepSeek parser with a scripted transport."""
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,14 @@ from classroom import desktop, providers, server  # noqa: E402
 
 FIFO = "队列（queue）按先进先出处理。新来的请求加入队尾，每次处理只取队首一个请求。"
 CACHE = "缓存（cache）按写入时间计算有效期。经过的时间小于有效期才命中，否则需要重新读取。"
+
+
+class TestDate(date):
+    day = date.today()
+
+    @classmethod
+    def today(cls):
+        return cls.day
 
 
 class Script:
@@ -44,7 +53,12 @@ class Script:
                                  for g in goals])
         elif action == "lesson":
             first = not data["prior_tasks"]
-            if queue:
+            if queue and data["mode"] == "review":
+                assert len(data["prior_tasks"]) == 1 and "青、蓝、橙" in data["prior_tasks"][0]
+                assert "蓝色，排在" not in user["content"]
+                exercise = "甲乙先后排队，甲办完后丙才加入。此时先接待谁？请说明原因。"
+                solution = "乙。乙在丙到达之前就已经排队。"
+            elif queue:
                 exercise = "青、蓝、橙三个请求依次入队。处理一次后，下一个是谁？请说明理由。"
                 solution = "蓝。青先到先被取走，蓝随后排到队首。"
             elif first:
@@ -61,7 +75,9 @@ class Script:
                                                  dict(id="R2", requirement="理由", accept="等价解释")]))
         elif action == "grade":
             if queue:
-                if data["answer"] == "中间那个吧":
+                if data["answer"] == "乙，乙比丙先到":
+                    result = self.correct("乙", "乙比丙先到")
+                elif data["answer"] == "中间那个吧":
                     result = dict(verdict="unclear", feedback="你指的是原顺序中的哪一个请求？", focus="指代",
                                   checks=[dict(id="R1", status="uncertain", quote="中间那个"),
                                           dict(id="R2", status="missing", quote="")])
@@ -152,6 +168,40 @@ def exercise(browser, script, material):
         assert script.actions == ["plan", "lesson", "grade", "lesson", "grade"]
     press(page, "查看小结")
     expect(page.get_by_text("本课小结")).to_be_visible()
+    if material == FIFO:
+        # Advance local dates in the disposable service only, never change the OS clock.
+        with patch("classroom.planning.date",TestDate), patch("classroom.engine.date",TestDate):
+            TestDate.day = date.today() + timedelta(days=1)
+            press(page, "返回首页")
+            expect(page.locator(".daily")).to_contain_text("复测")
+            press(page, "推迟到明天")
+            expect(page.locator('[data-do="deferReview"]')).to_have_count(0)
+            TestDate.day += timedelta(days=1)
+            page.reload()
+            expect(page.locator(".daily")).to_contain_text("复测")
+            press(page, "继续学习")
+            page.locator("#reviewBudget").fill("10")
+            press(page, "创建复测课堂")
+            expect(page.locator('[data-do="sources"]')).to_have_count(0)
+            expect(page.locator(".unit")).to_have_count(0)
+            press(page, "开始变式复测")
+            expect(page.locator(".question").first).to_contain_text("甲乙")
+            assert "青、蓝、橙" not in page.content()
+            expect(page.locator('[data-do="hint"]')).to_have_count(0)
+            draft.fill("乙，乙比丙先到")
+            press(page, "暂停")
+            press(page, "继续学习")
+            expect(draft).to_have_value("乙，乙比丙先到")
+            press(page, "提交回答")
+            expect(page.locator("main")).to_contain_text("延后复测通过")
+            press(page, "查看小结")
+            press(page, "查看学习计划")
+            press(page, "课程重点")
+            expected = (TestDate.day + timedelta(days=7)).isoformat()
+            expect(page.locator(".topic").filter(has_text="找出等待最久的请求")).to_contain_text(expected)
+            assert script.actions == ["plan", "lesson", "grade", "grade", "lesson", "grade"]
+            fit(page)
+            print("PASS simulated dates: due, defer, scoped review, pause/resume, seven-day interval")
     assert not errors, errors
     page.close()
 

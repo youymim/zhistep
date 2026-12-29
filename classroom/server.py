@@ -278,7 +278,7 @@ def act(cmd: Command):
             planning.log_time(db, cmd, get_run(db, str(cmd.target)) if cmd.target else None)
             return {"id": str(cmd.token)}
         if cmd.action in ("preferences", "today", "adjustTime", "addPoint", "pointRule",
-                          "restorePoint", "markPoint", "removePoint", "skipWeek"):
+                          "restorePoint", "markPoint", "removePoint", "skipWeek", "deferReview"):
             key = planning.update(db, history(db), cmd, get_source)
             db.execute("INSERT INTO requests VALUES(?,?)", (str(cmd.token), key))
             return {"id": key}
@@ -304,7 +304,7 @@ def act(cmd: Command):
                 present(run, previous)
             elif cmd.action == "revisit":
                 old = get_run(db, target)
-                require(old["course"] == "material" and 0 <= cmd.first < len(old["units"]))
+                require(old["course"] == "material")
                 run = study.revisit(old, cmd)
                 target = run["id"] = str(uuid4())
             elif cmd.action == "study":

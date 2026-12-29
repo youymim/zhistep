@@ -407,16 +407,19 @@ async function act(action, value) {
         unit.nextElementSibling.after(unit);
       return;
     }
+    case "beginReview":
+      return go("teach", { target:run.id, revision:run.revision, order:[0], goals:[run.units[0].goal] });
     case "diagnoseUnit":
     case "direct":
     case "teach": {
       const units = [...document.querySelectorAll(".unit")];
-      const selected = units.slice(units.findIndex(u => u.dataset.index === value));
+      const first = units.findIndex(u => u.dataset.index === value) + 1;
       if (action === "direct" && !$("#objective").value.trim()) return alertUser("请先写下具体问题。");
       return go("teach", { diagnose: action === "diagnoseUnit", target: run.id, revision: run.revision,
         text: action === "direct" ? $("#objective").value : "",
-        order: selected.map(u => Number(u.dataset.index)),
-        goals: selected.map(u => u.querySelector("input").value),
+        first: action === "direct" ? 1 : first,
+        order: units.map(u => Number(u.dataset.index)),
+        goals: units.map(u => u.querySelector("input").value),
       });
     }
     case "revisit":

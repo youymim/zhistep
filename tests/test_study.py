@@ -140,6 +140,27 @@ class Study(unittest.TestCase):
             self.uid = self.send("study", target=sid, choice="offline")["id"]
             self.assertRaises(Invalid,self.do,"plan")
 
+    def test_cosmetic_review_cannot_advance_frozen_target(self):
+        self.begin("deepseek", budget=20)
+        with patch.object(DeepSeekProvider, "complete", side_effect=self.fake):
+            self.do("plan", consent=True)
+            self.do("teach", order=[0], goals=["余额"], consent=True)
+            self.do("submit", text="30", consent=True)
+            self.do("next")
+        original = self.uid
+        self.uid = self.send("revisit", target=original, first=0, budget=10)["id"]
+        with closing(server.connect()) as db:
+            item = server.get_run(db,original)["steps"][0]["lesson"]["item"]
+        item["public"]["exercise"] = item["public"]["exercise"].replace("balance","score").replace("31","34")
+        result = Reply(json.dumps(item), "stop", (100, 20))
+        with patch.object(DeepSeekProvider,"complete",return_value=result):
+            self.assertRaisesRegex(Invalid, "仅替换", self.do, "teach",
+                                   order=[0], goals=["余额"], consent=True)
+        self.assertEqual(self.view()["state"],"planning")
+        self.assertEqual(self.view()["evidence"],[])
+        self.assertEqual(len(self.view()["usage"]["calls"]),1)
+        self.assertTrue(server.classroom(original)["finished"])
+
     def test_cpp_bad_reason(self):
         run = start("cpp", [])
         transition(run, "submit", "8，因为 cout 算出来的")
