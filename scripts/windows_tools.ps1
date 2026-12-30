@@ -8,12 +8,27 @@ function Install-VerifiedArchive([string]$Name, [string[]]$Urls, [string]$Sha256
     $Target = Join-Path $Base $Name
     foreach ($Url in $Urls) {
         try {
-            Invoke-WebRequest -Uri $Url -OutFile $File -MaximumRetryCount 2
-            if ((Get-FileHash -LiteralPath $File).Hash -ne $Sha256) { continue }
+            if ($Url -eq 'https://community.chocolatey.org/api/v2/package/nsis.install/3.11.0') {
+                # Fetch only the pinned installer. Never run the mirror's package scripts.
+                $Package = Join-Path $Base 'nsis.install.3.11.0.nupkg'
+                Invoke-WebRequest -Uri $Url -OutFile $Package -MaximumRetryCount 2
+                $Zip = [IO.Compression.ZipFile]::OpenRead($Package)
+                try {
+                    $Entry = $Zip.GetEntry('tools/nsis-3.11-setup.exe')
+                    if ($null -eq $Entry -or $Entry.Length -ne 1564991) { throw 'Unexpected NSIS payload' }
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($Entry, $File, $true)
+                } finally { $Zip.Dispose() }
+            } else {
+                Invoke-WebRequest -Uri $Url -OutFile $File -MaximumRetryCount 2 -UserAgent 'curl/8.11.0'
+            }
+            if ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -ne $Sha256) {
+                Write-Warning "$Name checksum mismatch from $(([uri]$Url).Host) ($((Get-Item -LiteralPath $File).Length) bytes)"
+                continue
+            }
             & 7z x -y "-o$Target" $File | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Cannot extract $Name" }
             return
-        } catch { Write-Warning "Could not obtain a valid $Name archive from this mirror" }
+        } catch { Write-Warning "Could not obtain a valid $Name archive from $(([uri]$Url).Host) ($($_.Exception.GetType().Name))" }
     }
     throw "Cannot install verified $Name"
 }
@@ -23,6 +38,8 @@ if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) {
     $env:Path = "C:\Program Files\7-Zip;$env:Path"
 }
 Install-VerifiedArchive 'nsis' @(
+    'https://community.chocolatey.org/api/v2/package/nsis.install/3.11.0',
+    'https://phoenixnap.dl.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-setup.exe',
     'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-setup.exe',
     'https://sourceforge.net/projects/nsis/files/NSIS%203/3.11/nsis-3.11-setup.exe/download',
     'https://master.dl.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-setup.exe'
