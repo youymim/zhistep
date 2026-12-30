@@ -90,7 +90,7 @@ def projection(run):
         visible.append(dict(task=item["item"]["public"] | ({"explanation": ""} if hidden else {}),
                             sources=[] if hidden else item["sources"], version=item["version"],
                             state=step["state"]))
-    return dict(reading=bool(run.get("reading")), talks=run.get("talks", []),
+    return dict(learning=learning(run), reading=bool(run.get("reading")), talks=run.get("talks", []),
                 readDraft=run.get("readDraft", ""), transcript=visible, authorized=authorized(run), protocol=PROTOCOL,
                 scope=scope(run), followup=followup(run), preference=run.get("preference", ""),
                 aside=run.get("aside", False), asideDraft=run.get("asideDraft", ""),
@@ -99,30 +99,72 @@ def projection(run):
                 canDefer=any(s["state"] == "pending" and not s.get("deferred") for s in run["steps"]))
 
 
-def teaching_context(run):
-    """Small, inspectable summaries. Don't expose other courses or a whole answer history."""
-    data = dict(preference=run.get("preference", ""))
-    recent, gaps = [], []
-    for step in run["steps"][-3:]:
-        for event in step["events"][-10:]:
-            if event["kind"] in {"未判定草稿", "异议草稿", "稍后再看", "教师例解", "异议", "异议说明"}:
+def learning(run):
+    """Recompute evidence after a dispute, using the frozen unit identity, never just its title."""
+    open_checks, verified, pending, summary = {}, [], [], []
+    for i, step in enumerate(run["steps"]):
+        lesson = step["lesson"]
+        if blind(step):
+            continue
+        task = lesson["title"][:100]
+        key = study.unit_id(run, i)
+        ref = dict(step=i+1, task=task)
+        if step["state"] == "pending":
+            pending.append(ref)
+            continue
+        if step["state"] == "void":
+            continue
+        answers = attempts(step)
+        for a in answers:
+            if a["simulated"]:
                 continue
-            recent.append({k: event[k][:420] for k in ("kind", "text", "feedback", "focus") if event.get(k)})
+            item = dict(**ref, attempt=a["sequence"], observed=a["text"][:200],
+                        feedback=a["feedback"][:180], assisted=a["assisted"])
+            if a["verdict"] in {"partial", "incorrect"}:
+                open_checks[key] = item | dict(check=a["focus"][:180] or a["feedback"][:180])
+            elif a["verdict"] == "correct" and status(step) == "本次独立完成":
+                prior = open_checks.pop(key, None)
+                if prior:
+                    item.update(from_step=prior["step"], from_attempt=prior["attempt"], from_check=prior["check"])
+                verified.append(item)
+        label = status(step)
+        if label in ("订正完成", "受助完成", "看过答案 · 待复习") and key not in open_checks:
+            open_checks[key] = dict(**ref, attempt=len(answers), observed="", feedback="", assisted=True,
+                                    check="换一个新情境，独立应用这个关系。")
+        if answers:
+            summary.append(dict(**ref, kind=label, text=answers[-1]["feedback"][:160]))
+        # Keep a checkable anchor for the first analogy, even across many follow-ups.
+        examples = [e for e in step["events"] if e.get("action") == "explain" and e["kind"] == "老师"]
+        if examples:
+            summary.append(dict(**ref, kind="讲解", text=examples[0]["text"][:220]))
+    for talk in run.get("talks", [])[-4:]:
+        summary.append(dict(step=talk["before"], task=talk["title"][:100], kind="听讲", text=talk["text"][:160]))
+    return dict(to_verify=sorted(open_checks.values(), key=lambda row: row["step"])[-10:],
+                verified=verified[-10:], pending=pending[-10:],
+                summary=sorted(summary, key=lambda row: row["step"])[-10:])
+
+
+def teaching_context(run):
+    """Supply bounded references to the current course, omitting drafts and hidden solutions."""
+    report = learning(run)
+    recent = []
+    for step in run["steps"][-3:]:
         if step["state"] in {"pending", "void"}:
             continue
-        for answer in attempts(step)[-2:]:
-            if answer["verdict"] in {"incorrect", "partial"}:
-                gaps.append(dict(attempt=answer["sequence"], observed=answer["text"][:200],
-                                 check=answer["focus"][:180], task=step["lesson"]["title"][:100]))
-        if status(step) == "本次独立完成":
-            gaps = [g for g in gaps if g["task"] != step["lesson"]["title"][:100]]
+        for event in step["events"][-10:]:
+            if event["kind"] not in {"原答", "补充作答", "插话", "老师", "概念答疑", "追问", "提示", "更正判定"}:
+                continue
+            recent.append({k: event[k][:420] for k in ("kind", "text", "feedback", "focus") if event.get(k)})
     if run.get("talks"):
         talk = run["talks"][-1]
         if talk["before"] == len(run["steps"]):
             recent.append(dict(kind="讲解", text=talk["text"]))
-            recent.extend(e for e in talk["events"][-6:] if e["kind"] != "未判定草稿")
-    data.update(recent=recent[-8:], to_verify=gaps[-2:])
-    return data
+            recent.extend(dict(kind=e["kind"], text=e["text"][:420]) for e in talk["events"][-6:]
+                          if e["kind"] != "未判定草稿")
+    return dict(preference=run.get("preference", ""), recent=recent[-8:],
+                to_verify=report["to_verify"][-3:], summary=report["summary"][-4:],
+                verified=[dict(task=e["task"], step=e["step"]) for e in report["verified"][-3:]],
+                unresolved=report["pending"][-2:])
 
 
 def disputed(run):
@@ -355,6 +397,12 @@ def remote(run, cmd, previous, ask, source):
         checked = ask("grade", data)
         record_grade(step, proposal["text"], checked)
         del run["pendingAnswer"]
+        # At a natural stopping point a successful correction still needs independent evidence.
+        # Do not displace the next planned section or schedule a chain of variants.
+        if (status(step) in ("订正完成", "受助完成") and not step.get("mode")
+                and not run.get("prior") and not (run.get("guide") or {}).get("more")
+                and len(run["steps"]) == len(run["units"])):
+            variation(run, len(run["steps"])-1)
         if step["state"] == "pending":
             run["reviewIndex"] = len(run["steps"])-1
     elif action == "verify":

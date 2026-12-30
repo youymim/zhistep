@@ -31,7 +31,7 @@ function transcript(r) {
   return r.transcript.map((part, i) => {
     const current = r.evidence[i], task = part.task;
     const title = i === r.transcript.length - 1 ? "h1" : "h2";
-    return lecture(r,i)+`<section class="exchange"><div class="line">
+    return lecture(r,i)+`<section class="exchange" id="exercise-${i}"><div class="line">
       <${title}>${e(current.title)}</${title}>
       ${part.sources.length ? b("sources","出处","link","book",i) : ""}</div>
       ${speech(task.explanation)}<div class="question">${rich(task.exercise)}</div>
@@ -48,6 +48,23 @@ function transcript(r) {
   }).join("");
 }
 
+export function learning(r, compact=false) {
+  const {verified=[], to_verify=[], pending=[], summary=[]} = r.learning || {};
+  if (!verified.length && !to_verify.length && !pending.length && !summary.length) return "";
+  const evidence = (title, rows, detail) => !rows.length ? "" : `<section class="evidence-list"><h3>${title}</h3>${rows.slice(compact?-2:-10).reverse().map(item=>
+    `<div><strong>${e(item.task)}</strong><p>${e(detail(item))}</p>${compact ? "" :
+    b("jumpEvidence","查看第 "+item.step+" 次练习","link","",item.step-1)}</div>`).join("")}</section>`;
+  return `<div class="learning">
+    ${evidence("已独立做到",verified,item=>item.from_check ?
+      "之前要核对的地方是“"+item.from_check+"”。这次在新情境中独立完成。" : item.feedback)}
+    ${evidence("下次怎样验证",to_verify,item=>item.check)}
+    ${evidence("暂挂核对",pending,()=>"原答与原判已保留，暂不作为掌握证据。")}
+    ${!compact && summary.length ? `<details class="saved"><summary>老师参考的课堂摘要</summary>
+      <p>按本课记录整理。较早的对话保留在课堂里，不会整段反复发送。</p>${summary.map(item=>
+        `<p><b>${e(item.task)}</b> · ${e(item.kind)}<br>${e(item.text)}</p>`).join("")}</details>` : ""}
+  </div>`;
+}
+
 export function classroom(r) {
   const last = r.usage.calls.at(-1);
   const expected = {plan:["plan"],extend:["plan"],beginGuided:["lesson"],advance:["lesson"],
@@ -60,6 +77,7 @@ export function classroom(r) {
   if (r.finished) {
     body += `<section class="closing"><h2>本课小结</h2>
       <p>${first && !r.talks.length ? "本节以背景知识为主，先不出题。" : "这次学到这里。可以回看刚才的对话，或查看记录与后续复习。"}</p>
+      ${learning(r,true)}
       ${r.held.length ? "<p>资料待补 · "+e(r.held.join("、"))+"</p>" : ""}
       ${b("progress","查看记录","outline")}${b("calendar","查看学习计划")}${b("home","返回首页")}</section>`;
   } else if (r.paused) {
@@ -96,7 +114,7 @@ export function classroom(r) {
 }
 
 export function tools(r) {
-  modal("课堂笔记与设置", `<label>记一笔<textarea id="note" rows="2" maxlength="4000"></textarea></label>
+  modal("课堂笔记与设置", `${b("progress","学习证据与课堂摘要","row","list")}<label>记一笔<textarea id="note" rows="2" maxlength="4000"></textarea></label>
     ${b("note","保存笔记","outline")}
     ${r.notes.map(n=>`<p class="quoted">${e(n.text)}</p>`).join("")}
     <label>本课长期偏好<input id="preference" maxlength="100" placeholder="例如，以后尽量用 Java 举例" value="${e(r.preference)}"></label>

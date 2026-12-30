@@ -84,6 +84,22 @@ def exercise(browser):
         expect(draft).to_have_value("[4]")
         press(page, "发送")
         expect(thread).to_contain_text("本课小结")
+        expect(thread).to_contain_text("下次怎样验证")
+        expect(thread).to_contain_text("已独立做到")
+        press(page, "查看记录")
+        expect(page.locator("dialog")).to_contain_text("老师参考的课堂摘要")
+        press(page, "导出课堂片段")
+        expect(page.locator(".pack input:checked")).to_have_count(0)
+        first = page.locator(".pack").filter(has=page.locator('input[value="练习 1"]'))
+        assert COPY in first.locator("textarea").input_value()
+        assert DRAFT not in first.locator("textarea").input_value()
+        first.locator("input").check()
+        first.locator("textarea").fill("个人路径 C:\\Users\\test\\book.txt\nBearer synthetic-test\n自选片段")
+        press(page, "预览选中内容")
+        preview = page.locator("dialog .summary").inner_text()
+        assert "Users" not in preview and "synthetic-test" not in preview
+        assert "练习 2" not in preview and "自选片段" in preview and "已遮盖" in preview
+        page.locator('dialog [data-do="close"]').click()
         assert not errors and not dialogs, (errors, dialogs)
         uid = server.home()["runs"][0]["id"]
         data = server.classroom(uid)

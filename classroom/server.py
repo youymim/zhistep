@@ -217,6 +217,8 @@ def classroom(target: UUID):
             data["usage"] = generation.usage(db, run)
             if run.get("provider") == "deepseek":
                 data.update(turn.projection(run))
+                if data.get("blind"):
+                    data.pop("outline", None)
                 if run.get("reading"):
                     data["title"] = run["talks"][-1]["title"]
                     data["state"] = "reading"

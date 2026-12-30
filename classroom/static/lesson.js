@@ -56,7 +56,8 @@ export function progress(r) {
     r.evidence
       .map(
         (row, i) =>
-          `<details class="saved"><summary>${i + 1}. ${escape(row.title)}<small>${row.tags.join(" · ")}</small></summary>${row.events.map((e) => record(e)).join("") || "还没有作答。"}</details>`,
+          `<details class="saved"><summary>${i + 1}. ${escape(row.title)}<small>${row.tags.join(" · ")}</small></summary>${row.events.map((e) => record(e)).join("") || "还没有作答。"}
+          ${r.transcript && row.events.some(e=>e.verdict) ? button("reviewPack","本次练习复核包","outline","",i) : ""}</details>`,
       )
       .join("") +
     (r.held?.length ? `<p>资料待补 · ${escape(r.held.join("、"))}。已保留在课程重点，未计作答。</p>` : "") +

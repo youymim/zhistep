@@ -61,7 +61,8 @@ def prepare(source, cmd):
     return dict(course="material", name=f"{source['name']} · v{source['version']}",
                 sourceId=source["id"], sources=sources, provider=cmd.choice,
                 duration="每题 3–6 分钟",
-                guide=guide, steps=[], units=[], keys=[], revision=0, paused=False, finished=False)
+                guide=guide, steps=[], units=[], keys=[], revision=0, paused=False, finished=False,
+                **({"mode": "diagnose"} if cmd.guided and cmd.diagnose else {}))
 
 
 def catalog(run):
@@ -137,6 +138,10 @@ def structure(exercise):
 
     for i in range(1, len(parts), 2):
         parts[i] = re.sub(r"(?<![.\w])[a-z_]\w*(?![\w(])", rename, parts[i])
+    # Inline identifiers can sit beside Chinese characters without a space.
+    for i in range(0, len(parts), 2):
+        parts[i] = re.sub(r"(?<![.a-z_0-9])(?:[a-z]|[a-z_][a-z_0-9]*(?=\s*(?:=|\[|\.)))"
+                          r"(?![a-z_0-9])", rename, parts[i])
     return re.sub(r"\s+", "", re.sub(r"(?<![@\d])\d+", "#", "```".join(parts)))
 
 
@@ -161,7 +166,7 @@ def route_context(run):
 def teach(run, previous, ask):
     unit = run["units"][len(run["steps"])]
     sources = related(run, unit["source_ids"])
-    data = dict(unit=unit, level="初学", mode=run.get("mode", "teach"), sources=sources, gap="",
+    data = dict(unit=unit, level="初学", mode=run.get("mode") or "teach", sources=sources, gap="",
                 prior_tasks=[s["lesson"]["item"]["public"]["exercise"][:160] for s in run["steps"][-5:]])
     if run.get("route"):
         data["route"] = route_context(run)
@@ -183,7 +188,7 @@ def teach(run, previous, ask):
     if run.get("scope"):
         from .turn import teaching_context
         data.update(teaching_context(run))
-        if unit.get("variation"):
+        if unit.get("variation") and not run.get("prior"):
             data.update(mode="transfer", gap="换一个实际情境验证同一关系，不能只改数字和变量。")
     item = ask("lesson", data)
     index = len(run["steps"])
@@ -202,6 +207,8 @@ def teach(run, previous, ask):
     lesson = dict(key=key, version=str(uuid4()), title=unit["goal"], goal=unit["task"],
                   sources=sources, item=item, cases=[])
     mode = data["mode"] if data["mode"] != "teach" else ""
+    if mode == "diagnose" and run.get("guide"):
+        run.pop("mode", None)
     if mode == "transfer":
         require(all(structure(s["lesson"]["item"]["public"]["exercise"]) != structure(exercise)
                     for s in run["steps"]), "变式与原题过近，已保留进度。请换题重试。")

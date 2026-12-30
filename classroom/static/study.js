@@ -50,6 +50,7 @@ export function guidedPreview({ guide, name, sources, route, scope }, prices) {
     <details class="saved"><summary>查看当前选段和计价依据</summary>
     ${(sources || []).map(s => `<p class="quoted">${escape(s.id)}${pageLabel(s)}　${escape(s.text)}</p>`).join("")}
     <small>${rateText(prices)}。最终以供应商账单为准。</small></details>
+    ${!scope && !route ? `<details class="saved"><summary>有基础，想先测一题？</summary><label class="check"><input id="firstTry" type="checkbox">先独立尝试，再听讲解</label><small>只影响第一道练习，可以随时转入辅导。</small></details>` : ""}
     <div class="actions">${button(scope ? "grant" : "startSection","确认发送并上课","primary","arrow")}${button("close","取消")}</div>`);
 }
 
@@ -139,17 +140,21 @@ export function question(r, value = "") {
     ${button("later", "稍后再看", "outline")}</div>`);
 }
 
-export function reviewPack(r) {
-  const record = r.evidence.at(-1);
+export function reviewPack(r, index=r.evidence.length-1) {
+  const record = r.evidence[index];
+  const task = r.transcript?.[index] || r;
   const answer = record.events.find(e => e.kind === "原答");
   if (!answer) return;
   const fields = {
-    题目版本: r.version,
-    题面: r.task.exercise,
+    题目版本: task.version,
+    题面: task.task.exercise,
     原答: answer.text,
     作答情况: [answer.simulated ? "模拟" : "本人作答", answer.assisted ? "受助" : "未记录帮助", ...record.tags].join(" · "),
     原判: answer.verdict + " · " + answer.feedback,
     教学协议: r.protocol || "offline",
+    提示词版本: [...new Set((r.usage?.calls || []).map(c=>c.prompt).filter(Boolean))].join("、") || "无",
+    历次作答与更正: record.events.filter(event=>event.verdict || ["更正判定","撤销坏题","复核结论"].includes(event.kind))
+      .map(event=>[event.kind,event.text,event.verdict,event.feedback,event.grade?.verdict].filter(Boolean).join(" · ")).join("\n"),
     本轮判断依据: JSON.stringify(answer.checks),
     近期对话: record.events.filter(e => ["插话","老师","概念答疑","追问"].includes(e.kind)).slice(-8).map(e => e.kind+" · "+e.text).join("\n"),
     错误分类: r.usage?.calls.filter(c => c.reason).map(c => c.reason).join("、") || "无",
@@ -157,6 +162,34 @@ export function reviewPack(r) {
   modal("本题复核包", `<p>仅在本机处理。请勾选要保留的项目，手动遮盖姓名、敏感代码和无权分享的内容。修改不影响原记录。</p>
     ${Object.entries(fields).map(([key, value]) => `<div class="saved pack"><label>
       <input type="checkbox" value="${escape(key)}"> ${escape(key)}</label>
-      <textarea rows="2" aria-label="编辑${escape(key)}">${escape(String(value).replace(/(?:sk-|Bearer\s+)[\w.-]+|(?:[A-Z]:[\\/]|\/(?:Users|home)\/)\S+/gi,"[已遮盖]"))}</textarea></div>`).join("")}
+      <textarea rows="2" aria-label="编辑${escape(key)}">${escape(redact(value))}</textarea></div>`).join("")}
     ${button("packPreview", "预览选中内容", "primary")}`);
+}
+
+
+export function redact(value) {
+  return String(value).replace(/(?:sk-|Bearer\s+|github_pat_|gh[pousr]_)[\w.-]+|(?:[A-Z]:[\\/]|\/(?:Users|home)\/|\\\\)[^\n]*/gi, "[已遮盖]");
+}
+
+export function conversationPack(r) {
+  const sections = [];
+  const add = (title, lines) => sections.push(`<div class="saved pack">
+    <label><input type="checkbox" value="${escape(title)}"> ${escape(title)}</label>
+    <textarea rows="6" aria-label="编辑${escape(title)}">${escape(redact(lines.join("\n")))}</textarea></div>`);
+  const events = rows => rows.flatMap(e => {
+    if (["未判定草稿","异议草稿","教师例解","稍后再看"].includes(e.kind)) return [];
+    return [e.kind+" · "+e.text,...(e.verdict ? [e.verdict+" · "+e.feedback,JSON.stringify(e.checks)] : [])];
+  });
+  const relevant = r.usage.calls.filter(c=>c.reason).map(c=>[c.action,c.reason,c.path].filter(Boolean).join(" · "));
+  add("教学协议和错误分类",[r.protocol,...new Set(r.usage.calls.map(c=>c.prompt).filter(Boolean)),...relevant]);
+  for (let i=0;i<=r.transcript.length;i++) {
+    r.talks.forEach((talk,n)=>{
+      if (talk.before===i) add("讲解 "+(n+1),[talk.version,talk.text,...events(talk.events)]);
+    });
+    const task=r.transcript[i];
+    if (task) add("练习 "+(i+1),[task.version,task.task.explanation,task.task.exercise,...events(r.evidence[i].events)]);
+  }
+  modal("导出课堂片段",`<p>只勾选需要分享的讲解和练习。未勾选的内容不会导出。可在框内遮盖个人信息，确认预览后才会保存到本机。</p>
+  <small>不附教材原文、未提交草稿、课堂笔记和私有答案。对话可能含有转述的内容，请逐段核对。</small>
+  ${sections.join("")}${button("packPreview","预览选中内容","primary")}`);
 }

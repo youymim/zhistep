@@ -382,3 +382,68 @@ class Teaching(unittest.TestCase):
         self.assertTrue(self.view()["canDefer"])
         self.move("defer")
         self.assertEqual(self.view()["followup"], "finish")
+
+    def test_summary_keeps_analogy_and_uncertainty_without_draft(self):
+        self.answer(COPY)
+        self.say("换个例子")
+        for _ in range(6):
+            self.say("是那个吗")
+        context = self.teacher.calls[-1][1]
+        self.assertNotIn(SHOP, str(context["recent"]))
+        self.assertIn(SHOP, str(context["summary"]))
+        self.assertNotIn(PRIVATE, str(context))
+        report = self.view()["learning"]
+        self.assertEqual(report["to_verify"][-1]["observed"], COPY)
+        self.assertFalse(report["verified"])
+        self.say("我觉得你判错了")
+        report = self.view()["learning"]
+        self.assertFalse(report["to_verify"])
+        self.assertEqual(report["pending"][0]["step"], 1)
+
+    def test_verified_new_attempt_replaces_only_its_original_gap(self):
+        self.answer(INDEX)
+        self.say("换道题独立试试")
+        self.move("advance")
+        self.answer("有一个 8")
+        report = self.view()["learning"]
+        self.assertFalse(report["to_verify"])
+        self.assertIn("下标", report["verified"][-1]["from_check"])
+        self.assertEqual(report["verified"][-1]["from_step"], 1)
+        self.assertEqual(report["verified"][-1]["step"], 2)
+        self.assertIn("已跳过", self.view()["evidence"][0]["tags"][0])
+
+    def test_bounded_transfer_after_final_correction(self):
+        sid = self.action("import", text=BOOK)["id"]
+        self.uid = self.action("study", choice="deepseek", target=sid, guided=True, consent=True, last=2)["id"]
+        self.move("plan")
+        self.move("beginGuided")
+        self.answer(COPY)
+        self.answer(CORRECT)
+        self.assertEqual(self.view()["followup"], "advance")
+        self.move("advance")
+        self.assertTrue(self.view()["blind"])
+        self.assertNotIn("outline", self.view())
+        self.answer("有一个 8")
+        self.assertEqual(self.view()["followup"], "finish")
+        self.assertFalse(self.view()["learning"]["to_verify"])
+        self.assertEqual(self.view()["learning"]["verified"][0]["from_step"], 1)
+
+    def test_diagnose_only_first_step_and_no_hint_before_attempt(self):
+        sid = self.action("import", text=BOOK)["id"]
+        self.uid = self.action("study", choice="deepseek", target=sid, guided=True, consent=True,
+                               diagnose=True, last=4)["id"]
+        self.move("plan")
+        self.assertFalse(self.teacher.calls[-1][1]["allow_explanation"])
+        self.move("beginGuided")
+        self.assertTrue(self.view()["blind"])
+        self.assertEqual(self.view()["transcript"][0]["task"]["explanation"], "")
+        self.assertFalse(self.view()["sources"])
+        self.answer(CORRECT)
+        self.move("extend")
+        self.move("advance")
+        self.assertFalse(self.view()["blind"])
+
+    def test_inline_rename_is_not_a_new_situation(self):
+        from classroom.study import structure
+        self.assertEqual(structure("设 a=[1]，令 b=a，此时 b[0] 是什么？"),
+                         structure("设 x=[3]，令 y=x，此时 y[0] 是什么？"))

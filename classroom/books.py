@@ -250,7 +250,9 @@ def _seal(db, cmd, handle):
         db.execute("INSERT INTO book_imports VALUES(?,?,?)", (job["id"], identity, "{}"))
     stage = _stage(job["id"])
     Path(handle.name).replace(stage)
-    _verified[stage] = (_signature(stage), digest)
+    # Verify the staged copy on its first read, even when Windows gives two writes
+    # the same size and last-write time.
+    _verified.pop(stage, None)
     _write(db, job)
     return job
 
@@ -264,7 +266,7 @@ def _open(job):
     path = _stage(job["id"])
     require(path.is_file() and not path.is_symlink(), "本机缓存缺失，请重新选择相同的文件和范围续接。")
     signature = _signature(path)
-    if _verified.get(path) != (signature, job["digest"]):
+    if signature[1] <= MIB or _verified.get(path) != (signature, job["digest"]):
         with path.open("rb") as handle:
             require(file_digest(handle, "sha256").hexdigest() == job["digest"],
                     "缓存与原文件不同，请重新选择原文件续接。")

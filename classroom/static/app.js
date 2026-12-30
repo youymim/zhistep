@@ -19,7 +19,7 @@ import { lesson, progress, simulate, ask } from "./lesson.js";
 
 import { installBooks } from "./books.js";
 import * as teacher from "./teacher.js";
-import { guidedPreview, settings, setup, question, meter, reviewPack } from "./study.js";
+import { guidedPreview, settings, setup, question, meter, reviewPack, conversationPack, redact } from "./study.js";
 
 import { planningUI } from "./plan-actions.js";
 import { studyClock } from "./study-clock.js";
@@ -634,7 +634,7 @@ async function act(action, value) {
       if (!pendingSection) return;
       const visit = page;
       const {id} = await api("action", command("study", {
-        ...pendingSection, consent:true, choice:"deepseek", guided:true,
+        ...pendingSection, consent:true, choice:"deepseek", guided:true, diagnose:Boolean($("#firstTry")?.checked),
       }));
       if (visit !== page) return;
       history.pushState(null, "", "#run/" + id);
@@ -855,11 +855,17 @@ async function act(action, value) {
         return go("deleteSource", { target: value });
       return;
     case "reviewPack":
-      return reviewPack(run);
+      return reviewPack(run, value==="" ? undefined : Number(value));
+    case "conversationPack":
+      return conversationPack(run);
+    case "jumpEvidence":
+      close();
+      document.getElementById("exercise-"+value)?.scrollIntoView({block:"center"});
+      return;
     case "packPreview": {
       const fields = [...document.querySelectorAll(".pack input:checked")];
       if (!fields.length) return alertUser("请先勾选至少一项。");
-      const selected = Object.fromEntries(fields.map(f => [f.value, f.closest(".pack").querySelector("textarea").value]));
+      const selected = Object.fromEntries(fields.map(f => [f.value, redact(f.closest(".pack").querySelector("textarea").value)]));
       const text = JSON.stringify(selected, null, 2);
       return modal("复核包预览", `<p>仅下载下方内容。请核对遮盖结果，文件由你保管。</p>
         <pre class="summary">${escape(text)}</pre>` + button("download", "下载到本机", "primary", "file", "review"));
@@ -893,7 +899,8 @@ async function act(action, value) {
       return;
     }
     case "progress":
-      return modal("学习记录", progress(run));
+      return modal("学习记录", (run.learning ? teacher.learning(run) +
+        button("conversationPack","导出课堂片段","outline","file") : "") + progress(run));
     case "talkSources":
     case "sources":
       return modal(

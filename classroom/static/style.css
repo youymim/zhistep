@@ -1096,3 +1096,9 @@ main:has(.stream) { padding: 0; width:min(760px, 94%); }
  .stream .course-title { padding:5px 0; }
  .exchange h1, .exchange h2 { font-size:20px; }
 }
+.learning { overflow-wrap:anywhere; }
+.evidence-list { margin:18px 0; }
+.evidence-list h3 { font-size:16px; margin:0 0 10px; }
+.evidence-list > div { padding:10px 14px; border-left:3px solid #83adfa; background:#f7faff; margin-bottom:7px; border-radius:3px 10px 10px 3px; }
+.evidence-list p { line-height:1.6; margin:4px 0; }
+.evidence-list button { font-size:13px; padding:4px 0; }
