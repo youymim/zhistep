@@ -380,9 +380,8 @@ async function execute(cmd) {
       case "deleteSource":
         return navigate("library");
       case "delete":
-        await route();
-        catalog(dashboard);
-        return;
+        // Refresh the home screen once. A late response must not reopen a dismissed dialog.
+        return route();
       case "pause":
         return navigate("home");
     }
