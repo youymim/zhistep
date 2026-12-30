@@ -1,7 +1,10 @@
 # 知阶 · ZhiStep
 
 <!-- zhistep-downloads -->
-安装版、便携版和校验文件通过匿名下载验证后，链接会出现在这里。
+<!-- version 0.12.3 -->
+已发布 [v0.12.3 · Windows x64 未签名体验版](https://github.com/youymim/zhistep/releases/tag/v0.12.3)，三个附件已匿名下载并核对 SHA-256。
+
+[下载安装版](https://github.com/youymim/zhistep/releases/download/v0.12.3/ZhiStep-0.12.3-Windows-x64-Setup.exe) · [下载免安装版](https://github.com/youymim/zhistep/releases/download/v0.12.3/ZhiStep-0.12.3-Windows-x64-Portable.zip) · [校验文件](https://github.com/youymim/zhistep/releases/download/v0.12.3/SHA256SUMS.txt) · [全部版本](https://github.com/youymim/zhistep/releases)
 <!-- /zhistep-downloads -->
 
 知阶把自己的教材变成一对一文字课。老师从一个具体问题讲起，根据你的回答换例子、补基础，再接着讲。默认自由学习，随时可以停下。

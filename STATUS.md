@@ -1,7 +1,8 @@
 # 知阶当前进度
 
 <!-- zhistep-downloads -->
-已修复编译器下载与删除课堂后弹窗遮挡问题。公开附件通过下载验证后在此记录版本与提交。
+<!-- version 0.12.3 -->
+已发布 [v0.12.3 · Windows x64 未签名体验版](https://github.com/youymim/zhistep/releases/tag/v0.12.3)，三个附件已匿名下载并核对 SHA-256。 [构建提交](https://github.com/youymim/zhistep/commit/007841b3a367bcdeb23df85cef83f05834712fcb) · [工作流](https://github.com/youymim/zhistep/actions/runs/52795743011)
 <!-- /zhistep-downloads -->
 
 [开发任务书](GPT-开发任务书.md) · [课堂验收](docs/自动授课与交付.md) · [回归记录](docs/课堂回归-0.12.1.md) · [自动发布与恢复](docs/Windows自动发布.md)
