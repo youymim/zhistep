@@ -32,7 +32,7 @@ class Guided(unittest.TestCase):
         self.enterContext(patch("classroom.providers.HTTPSConnection", side_effect=AssertionError("network")))
         self.sid = self.send("import", text=MATERIAL)["id"]
         self.run = self.send("study", target=self.sid, first=1, last=6, guided=True,
-                             choice="deepseek", budget=10)["id"]
+                             choice="deepseek")["id"]
         self.units = [
             dict(goal=g, task="预测输出", priority=p, reason=r, requires=[], source_ids=[s])
             for g, p, r, s in [("库存扣减", "S", "排查库存错误的前提", "P2"),
@@ -139,7 +139,7 @@ class Guided(unittest.TestCase):
         self.move("next", consent=False)
         old = self.run
         self.run = self.send("study", target=self.sid, first=5, last=6, guided=True,
-                             choice="deepseek", budget=10)["id"]
+                             choice="deepseek")["id"]
         self.assertEqual(server.material(self.sid)["bookmark"]["resume"], self.run)
         self.units = [self.units[0] | {"source_ids": ["P6"], "priority": "C"}]
         self.move("plan")
@@ -151,7 +151,7 @@ class Guided(unittest.TestCase):
     def test_direct_question_does_not_inherit_unrelated_priority(self):
         self.units = self.units[:1]
         self.run = self.send("study", target=self.sid, first=2, last=2, guided=True,
-                             choice="deepseek", budget=10)["id"]
+                             choice="deepseek")["id"]
         self.move("plan")
         self.move("teach", text="给出最终结果")
         self.assertNotIn("emphasis", self.view())

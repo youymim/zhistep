@@ -1,4 +1,4 @@
-"""Loopback-only, single-user service. External generation requires per-request consent."""
+"""Loopback-only, single-user service. External generation requires a bounded scope."""
 
 import json
 import mimetypes
@@ -17,6 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import generation, planning, pricing, providers, reflection, roadmap, study
 from .credentials import DATABASE
+from . import books, migration, turn, version
 from .engine import Invalid, present, public, require, start, transition
 from .lessons import CATALOG
 from .materials import Page, assemble, search, split_source
@@ -85,17 +86,16 @@ async def model_settings(request: Request):
 
 
 def connect():
-    DB.parent.mkdir(exist_ok=True, parents=True)
-    db = sqlite3.connect(DB, timeout=4)
-    db.execute("PRAGMA secure_delete=ON")
-    db.executescript("""
+    return migration.connect(DB, """
         CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, data TEXT, touched INTEGER);
         CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, name TEXT, version INTEGER,
             original TEXT, spans TEXT, first INTEGER, last INTEGER);
         CREATE TABLE IF NOT EXISTS source_hits(id TEXT PRIMARY KEY, hits TEXT);
         CREATE TABLE IF NOT EXISTS requests(token TEXT PRIMARY KEY, target TEXT);
-    """ + generation.SCHEMA + planning.SCHEMA + roadmap.SCHEMA)
-    return db
+    """ + generation.SCHEMA + planning.SCHEMA + roadmap.SCHEMA + books.SCHEMA)
+
+
+app.post("/api/books")(books.handle)
 
 
 def dump(value):
@@ -150,6 +150,8 @@ def home():
         previous = history(db)
         for run in previous:
             data = public(run)
+            if run.get("reading"):
+                data.update(title=run["talks"][-1]["title"], state="reading")
             runs.append(
                 {
                     k: data[k]
@@ -177,6 +179,8 @@ def home():
         continuation = next((m for m in bookmarks(previous).values()
                              if not m["resume"] and m["guide"]["more"]), None)
         return dict(courses=courses, runs=runs, sources=sources, continuation=continuation,
+                    build=dict(version=version.VERSION, commit=version.COMMIT, channel=version.CHANNEL,
+                               protocol=turn.PROTOCOL, storage=db.execute("PRAGMA user_version").fetchone()[0]),
                     roadmap=roadmap.summary(db, previous, plan),
                     **providers.model_status(DB.parent), prices=pricing.rates(DB.parent),
                     today=today, custom=plan["custom"], planRevision=plan["revision"])
@@ -211,6 +215,11 @@ def classroom(target: UUID):
         data["remaining"] = None if capacity is None else max(0, capacity * 60 - times["active"])
         if run["course"] == "material":
             data["usage"] = generation.usage(db, run)
+            if run.get("provider") == "deepseek":
+                data.update(turn.projection(run))
+                if run.get("reading"):
+                    data["title"] = run["talks"][-1]["title"]
+                    data["state"] = "reading"
             if run.get("route") and not data.get("blind"):
                 data["route"] = run["route"]
         return data
@@ -244,11 +253,8 @@ class Command(BaseModel):
     pace: str = Field(default="", max_length=12)
     retest: bool = Field(default=False, strict=True)
     consent: bool = Field(default=False, strict=True)
-    budget: int = Field(default=0, ge=0, le=100)
-    limit: int = Field(default=10, ge=1, le=20)
     maxOutput: int = Field(default=providers.MAX_OUTPUT, ge=256, le=4096, strict=True)
     timeout: int = Field(default=providers.TIMEOUT, ge=5, le=60, strict=True)
-    warnAt: int = Field(default=80, ge=1, le=100, strict=True)
     pages: list[Page] = Field(default_factory=list, max_length=100)
     order: list[int] = Field(default_factory=list, max_length=3)
     goals: list[str] = Field(default_factory=list, max_length=3)
@@ -287,6 +293,7 @@ def source_change(db, target, cmd):
                 delete_run(db, run["id"])
         db.execute("DELETE FROM source_hits WHERE id=?", (target,))
         db.execute("DELETE FROM sources WHERE id=?", (target,))
+        books.forget(db, target)
         roadmap.forget(db, target)
         planning.cleanup(db, history(db), target)
 
@@ -384,8 +391,22 @@ def act(cmd: Command):
                 run = get_run(db, target)
                 if run["revision"] != cmd.revision:
                     return error("另一页面已更新课堂。请先复制草稿，再刷新确认进度。", 409)
-                if cmd.action == "supplement":
+                teacher = run.get("provider") == "deepseek"
+                if teacher and cmd.action in turn.LOCAL:
+                    turn.local(run, cmd)
+                    run["revision"] += 1
+                elif teacher and cmd.action == "finish":
+                    require(turn.followup(run) == "finish")
+                    run["finished"] = True
+                    run["revision"] += 1
+                elif cmd.action == "supplement":
                     require(run["course"] == "material")
+                    if teacher and turn.authorized(run):
+                        grant = run["scope"]
+                        if not (grant["first"] <= cmd.first <= cmd.last <= grant["end"]) or (
+                            grant["selected"] and not set(range(cmd.first, cmd.last+1)) <= set(grant["selected"])):
+                            run.pop("scope")
+                            run["revoked"] = True
                     study.supplement(run, get_source(db, run["sourceId"]), cmd)
                     run["revision"] += 1
                 elif cmd.action == "annotate":
@@ -395,9 +416,21 @@ def act(cmd: Command):
                     require(run["course"] == "material")
                     run["revision"] += 1
                 elif run["course"] == "material" and cmd.action not in ("delete", "pause", "resume"):
-                    previous = history(db) if cmd.action in ("teach", "beginGuided", "next", "loadUnit") else ()
+                    if teacher and run.get("pendingAnswer"):
+                        require(cmd.action == "assess", "已有待判定的回答，请先核对。")
+                    previous = history(db) if cmd.action in ("teach", "beginGuided", "next", "loadUnit", "advance") else ()
+                    source = get_source(db, run["sourceId"]) if cmd.action == "extend" else None
+                    # Legacy explicit authorization remains valid for one action only.
+                    if teacher and (turn.authorized(run) or run.get("revoked")):
+                        cmd = cmd.model_copy(update={"consent": turn.authorized(run)})
                     db.commit()
-                    study.change(run, cmd, previous, generation.Generation(db, run, cmd, DB.parent))
+                    ask = generation.Generation(db, run, cmd, DB.parent)
+                    if teacher and cmd.action in turn.REMOTE:
+                        turn.remote(run, cmd, previous, ask, source)
+                    else:
+                        study.change(run, cmd, previous, ask)
+                    if teacher and cmd.action not in ("draft", "later"):
+                        run.pop("place", None)
                     db.execute("BEGIN IMMEDIATE")
                     generation.check_revision(db, run)
                     run["revision"] += 1
@@ -412,6 +445,8 @@ def act(cmd: Command):
                     run["revision"] += 1
             if cmd.action in ("study", "revisit"):
                 pricing.attach(run, cmd, DB.parent)
+                if cmd.consent and run["provider"] == "deepseek" and cmd.guided:
+                    run["scope"] = turn.scope(run)
                 if guidance:
                     run["route"] = guidance
             if cmd.action == "delete":
@@ -430,4 +465,6 @@ def act(cmd: Command):
             db.execute("DELETE FROM requests WHERE target=?", (target,))
         else:
             db.execute("INSERT INTO requests VALUES(?,?)", (str(cmd.token), target))
+        if cmd.action not in ("delete","deleteSource"):
+            generation.persisted(db, cmd)
         return {"id": target}

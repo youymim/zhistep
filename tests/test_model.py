@@ -108,11 +108,11 @@ class ModelTests(unittest.TestCase):
         self.assertRaisesRegex(Invalid, "模型设置已更新", self.change_model, self.payload)
         self.assertFalse(providers.configured(server.DB.parent))
         source = self.action("import", text="一条示例材料。")["id"]
-        course = self.action("study", choice="deepseek", target=source, budget=10, limit=1)["id"]
+        course = self.action("study", choice="deepseek", target=source)["id"]
         self.assertRaisesRegex(Invalid, "模型设置", self.action, "plan",
                                target=course, revision=0, consent=True)
         usage = server.classroom(course)["usage"]
-        self.assertEqual(usage["reserved"], 0)
+        self.assertEqual(usage["current"]["count"], 0)
         self.assertEqual(usage["calls"], [])
         self.transport.assert_called_once()
 

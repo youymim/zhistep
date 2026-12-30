@@ -1,4 +1,5 @@
 import { findForm, pageLabel } from "./documents.js";
+import { bookPanel } from "./books.js";
 import { todayCard } from "./planner.js";
 export const $ = (selector) => document.querySelector(selector);
 export const escape = (text) =>
@@ -41,82 +42,46 @@ export function modal(title, content) {
   $("dialog").showModal();
   $("dialog").scrollTop = 0;
 }
-export function help() {
+export function help(info) {
   modal(
     "使用帮助",
-    `<h3>多门课一起学</h3><p>导入各门课的资料，打开「求职路线」。可以只写一句目标。先核对发送范围和费用。确认后分批分析已导入的全文，分析结果保存在本机，再自动安排前置、重点和可跳过的内容。每节课后根据真实作答调整下一步。</p>
- <h3>用自己的资料上课</h3><p>在「模型设置」接入 DeepSeek，导入资料后点「DeepSeek 自动上课」。先看这次要发的内容，确认后自动划重点，讲一点就练一道。想停就暂停，下次从首页继续。</p>
+    `<p class="build">知阶 ${escape(info.version)} · ${escape(info.channel)} · 数据版本 ${info.storage}<br>构建 ${escape(info.commit)}<br>教学协议 ${escape(info.protocol)}</p>
+ <h3>多门课一起学</h3><p>导入各门课的资料，打开「求职路线」。可以只写一句目标。先核对发送范围和费用。确认后分批分析已导入的全文，分析结果保存在本机，再自动安排前置、重点和可跳过的内容。每节课后根据真实作答调整下一步。</p>
+ <h3>用自己的资料上课</h3><p>在「模型设置」接入 DeepSeek，导入资料后点「开始上课」。先看这次要发的内容，确认后自动划重点，可以直接回答，也能插话、换例子、请老师放慢或先跳过。想停就暂停，下次从首页继续。</p>
  <h3>从一道题开始</h3><p>初次点「试一节 Python 课」从第一题开始。按 Ctrl / ⌘ + Enter 提交。历史课堂保存在「体验示例课」中。</p>
  <h3>模拟教学能做什么？</h3><p>这里只比对预置案例，无法理解任意表述。模拟作答会直接提交示例，单独标记。提示、概念答疑、重复练习和订正都不会计作首次独立完成。</p>
- <h3>判定有疑问时</h3><p>点击「有异议」冻结结果，在本机对照原文复核。撤销不加分。资料课也可请求复核建议，最终由你核实。</p>
+ <h3>判定有疑问时</h3><p>点击「有异议」冻结结果，在本机对照原文复核。撤销不加分。资料课可直接说出异议，老师会核查原答，尚不确定的题可以先放下。</p>
  <h3>本机数据</h3><p>预览不外发。使用 DeepSeek 前请确认选段及回答适合发送。原文和课堂都保存在运行服务的电脑上，删除资料将删除该版本关联的课堂。请只导入有权使用的内容。</p>
  <h3>本地备份</h3><p>升级前先备份。桌面版在 %LOCALAPPDATA%\\ZhiStep\\data\\backups，网页版在 data/backups。备份包含原文与作答，需单独保管和删除。</p>${button("backup", "备份本机数据", "outline", "file")}`,
   );
 }
 
-function suggestMap(data) {
-  return !data.roadmap?.id && (data.roadmap?.stale ||
-    (data.roadmap?.count > 1 && !data.runs.length && !data.custom));
-}
-function readingCard(data) {
-  const task = data.today.tasks[0], next = data.continuation;
-  const map = data.roadmap;
-  if (suggestMap(data)) {
-    return `<section class="hero"><div class="hero-copy daily">
-      <span class="kicker">${icon("layers")}求职路线 · ${map.count} 份资料</span>
-      <h2>${map.stale ? "更新学习顺序" : "先从哪门课学起？"}</h2>
-      <p class="step">${map.stale ? "资料或目标有变化。已有作答会继续用于判断进度。" : "让 DeepSeek 找出几门课之间的联系，安排重点和可跳过的章节。"}</p>
-      <div class="actions">${button("roadmap",map.stale ? "更新求职路线" : "规划求职路线","primary","arrow")}
-      ${button("calendar","学习计划","outline","list")}</div></div></section>`;
-  }
-  if (map?.id) {
-    const row = map.recommended;
-    return `<section class="hero"><div class="hero-copy daily">
-      <span class="kicker">${icon("book")}求职路线 · ${row ? escape(row.course) : "自由学习"}</span>
-      <h2>${row ? escape(row.title) : "暂时没有新任务"}</h2>
-      <p class="step">${escape(row ? map.next.why : "随时可以添加新资料，或查看复测安排。")}</p>
-      <div class="actions">${row ? button("routeNext",map.next.kind === "review" ? "换题复测" : "继续学习","primary","arrow") : ""}
-      ${button("roadmap","查看求职路线","outline","layers")}
-      ${button("calendar","学习计划","link","list")}</div></div></section>`;
-  }
-  if (!data.custom && !data.runs.length && !data.sources.length)
-    return `<section class="hero"><div class="hero-copy daily">
-      <span class="kicker">${icon("book")}自由学习 · 随时可以暂停</span>
-      <h2>用自己的教材上课</h2>
-      <p class="step">让 DeepSeek 帮你区分重点和背景知识。<br>每次讲一点，做一道题，答完就能看反馈。</p>
-      <div class="actions">
-        ${data.configured ? button("chooseFile","选择教材","primary continue","file") : button("settings","接入 DeepSeek","primary continue","arrow")}
-        ${button("continue","试一节 Python 课","outline","book")}
-        ${button("calendar","学习计划","link","list")}
-      </div>
-    </div></section>`;
-  if (data.today.capacity != null || data.runs.some(r => !r.finished) ||
-      (task && (!task.builtin || task.kind === "复测")) || (!next && (data.runs.length || !data.sources.length)))
-    return "";
-  const s = data.sources[0];
-  return `<section class="hero"><div class="hero-copy daily">
-    <span class="kicker">${icon("book")}自由学习 · ${next ? "接着上次学" : "我的资料"}</span>
-    <h2>${escape(next ? next.name : s.name)}</h2>
-    <p class="step">${next ? "下一节从第 " + (next.guide.last + 1) + " 段开始。" : "从一段讲解和一道随堂练习开始。"}每次发送前可以核对选段。</p>
-    <div class="actions">${next ? button("continueSection","继续下一节","primary","arrow") : button("source","打开资料","primary","book",s.id)}
-    ${button("calendar","学习计划","outline","list")}</div>
-  </div></section>`;
-}
-
 export function home(data) {
-  const reading = readingCard(data);
+  const current = data.runs.find(r => !r.finished);
+  const book = data.sources[0];
+  const note = current?.state === "planning" ? "上次停在备课，继续时会保留已选好的目标。" :
+    current?.state === "pending" ? "有一道题还在核对，原答和进度已保留。" :
+    current ? `上次学到「${escape(current.title)}」，可以接着说。` :
+    book ? "老师会先选一段合适的内容。你可以随时打断、追问，或让老师换个例子。" :
+    "带上你的教材，让老师从一个具体问题讲起。";
+  const start = current ? button("open","继续上课","primary continue","arrow",current.id) :
+    book ? button("bookStudy","开始上课","primary continue","arrow",book.id) :
+    button("chooseFile","导入教材","primary continue","file");
+  const day = data.today;
   return `<div class="welcome"><h1>学一点，<span>练一步<svg aria-hidden="true" viewBox="0 0 120 12"><path d="M3 10Q49 -2 117 6" stroke="#ffbc37" stroke-width="5" fill="none" stroke-linecap="round"/></svg></span>。</h1></div>
- ${reading || todayCard(data)}
- ${data.sources.length && !data.roadmap?.id && !suggestMap(data) ? `<section class="guided-intro">
-   <div><strong>求职路线 · ${data.roadmap?.count || data.sources.length} 份资料</strong>
-   <p>跨课程安排顺序、选重点，根据答题表现调节进度。</p></div>
-   ${button("roadmap","规划求职路线","outline","layers")}</section>` : ""}
- ${!reading && data.continuation ? `<div class="line saved resume-section"><div><small>上次学到第 ${data.continuation.guide.last} 段</small><br><strong>${escape(data.continuation.name)}</strong></div>${button("continueSection","继续下一节","primary","arrow")}</div>` : ""}
- <div class="entries">
- ${entry("library", "notes", "导入一段资料", "用你的教材自动划重点，边讲边练")}
- ${entry("examples", "book", "体验示例课", "从内置互动课程开始练习")}
- </div>
- <footer>${icon("shield")}本机保存 · 外发前确认</footer>`;
+  <section class="hero"><div class="hero-copy">
+    <span class="kicker">${icon("book")} ${current ? "上次的课堂" : book ? "最近的教材" : "自由学习"}</span>
+    <h2>${escape(current?.name || book?.name || "今天想学什么？")}</h2>
+    <p class="step">${note}</p>
+    <div class="actions">${start}${current || book ? "" : button("start","试一节 Python 课","outline","","python")}</div>
+  </div></section>
+  <div class="entries">
+  ${entry("library", "notes", "资料库", "导入教材，阅读原文与定位出处")}
+  ${entry("examples", "book", "我的课堂", "历史记录与本地演示课")}
+  </div>
+  <div class="actions shelf">${button("calendar","学习计划","","list")}${button("roadmap","求职路线","","layers")}${button("quickTime","调整时间","","clock")}${button("reminders","休息提醒","","clock")}</div>
+  ${data.custom || day.tasks[0]?.kind==="复测" ? "<details class='saved'><summary>今日建议与复习</summary>"+todayCard(data)+"</details>" : ""}
+  <footer>${icon("shield")}本机保存 · 授权后按需发送 · 演示课全程离线</footer>`;
 }
 function entry(action, img, title, description) {
   return `<button class="entry" data-do="${action}"><img alt="" src="/static/${img}.svg"><span><strong>${title}</strong><small>${description}</small></span>${icon("right")}</button>`;
@@ -144,8 +109,9 @@ export function catalog(data) {
 }
 
 export function library(sources) {
-  return `<div class="narrow"><a class="back" href="#home">${icon("back")}首页</a><h1>导入一段资料</h1>
- <p>先在本机分段预览，再选择离线练习或 DeepSeek。导入不会外发。</p>
+  return `<div class="narrow"><a class="back" href="#home">${icon("back")}首页</a><h1>导入教材</h1>
+ <p>选择整书或粘贴正文，先保存在本机。上课时才确认发送范围。</p>
+ ${bookPanel()}
  <details class="saved"><summary>试试离线规则练习</summary>
  <p>可填入下方任一示例。两段之间留一空行，也能混合练习。每段代码支持一个变量、1–6 次整数加减更新和一次打印。不会执行代码。</p>
  <pre>stock = 24
@@ -157,11 +123,11 @@ print(stock)</pre>${button("fillExample","填入整数更新示例","outline",""
  <section class="card stack">
  <label>资料名称<input type="text" maxlength="100" placeholder="可留空，自动命名" id="filename"></label>
  <label>原文<textarea id="material" rows="8" maxlength="200000" placeholder="在此粘贴文本或 Markdown，最多 20 万字"></textarea></label>
- <label>或选择 UTF-8 文本、Markdown 或文字 PDF<input type="file" id="upload" accept=".txt,.md,.markdown,.pdf">
+ <details><summary>按页或按批校订 TXT、Markdown、PDF</summary><label>或选择 UTF-8 文本、Markdown 或文字 PDF<input type="file" id="upload" accept=".txt,.md,.markdown,.pdf">
  <small>整本 PDF 可直接选择（最多 512 MiB），按页提取。大文本自动分批，均在本机处理。</small>
- <small id="fileProgress" role="status"></small></label>
+ <small id="fileProgress" role="status"></small></label></details>
  <div id="textBatches" hidden></div>
- <div>${button("import", "保存并预览", "primary", "file")}</div>
+ <div>${button("pasteStudy", "开始上课","primary","arrow")}${button("import", "保存并预览", "outline", "file")}</div>
  </section>
  <div id="libraryItems">${libraryItems(sources)}</div></div>`;
 }
@@ -179,12 +145,12 @@ export function preview(source) {
    mark?.guide.more ? button("fromBookmark","从第 " + (mark.guide.last + 1) + " 段继续下一节","row","arrow") : ""}
  <section class="guided-intro">
    <div><strong>跟着教材，边讲边练</strong>
-   <p>共 ${source.spans.length} 段。自动分成短课，优先练习求职常用的技能。</p></div>
-   ${button("autoStudy","DeepSeek 自动上课","primary","arrow")}
+   <p>共 ${source.spans.length} 段。根据正文选起点，保留你的提问和进度。</p></div>
+   ${button("autoStudy","开始上课","primary","arrow")}
  </section>
- <small>默认从所选范围开头学起。想自选目标或离线练习，点「用选段上课」。</small>
+ <details class="saved"><summary>自选范围与离线练习</summary><small>默认从所选范围开头学起。想自选目标或离线练习，点「用选段上课」。</small>
  <div class="actions">${["first", "last"].map((key, i) => `<label>${i ? "至" : "从"}第 <input type="number" id="${key}" min="1" max="${source.spans.length}" value="${source[key]}"> 段</label>`).join("")}
- ${button("range", "保存范围", "outline")}${button("setup", "用选段上课", "outline", "book")}${button("sourcePoint", "加入学习计划", "link")}</div>
+ ${button("range", "保存范围", "outline")}${button("setup", "用选段上课", "outline", "book")}${button("sourcePoint", "加入学习计划", "link")}</div></details>
  ${findForm(source)}
  ${source.spans
    .map((s) => {
@@ -195,7 +161,7 @@ export function preview(source) {
        if (lines.at(-1) === "") lines.pop();
        chunk = lines.slice(1, -1).join("\n");
      }
-     const tag = isCode ? "pre" : s.kind == "heading" ? "h3" : "div";
+     const tag = isCode || s.kind === "codePart" ? "pre" : s.kind == "heading" ? "h3" : "div";
      return `<section class="snippet ${s.number >= source.first && s.number <= source.last ? "selected" : ""}" id="P${s.number}"><small>第 ${s.number} 段${pageLabel(s)} · [${s.start}, ${s.end}) ${s.kind === "unclosed" ? "· 代码围栏未闭合" : ""}</small><${tag}>${escape(chunk)}</${tag}><div class="actions">${button("onlySpan","只选本段","link","",s.number)}${button("nearby","选本段及相邻段","link","",s.number)}</div></section>`;
    })
    .join("")}</div>`;

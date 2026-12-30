@@ -2,8 +2,10 @@ import { batchName } from "./file-batches.js";
 import { $, button, escape, modal } from "./ui.js";
 
 export function pageLabel(s) {
-  if (!s.page) return "";
-  return " · 文件第 " + s.page + " 页" + (s.printed ? " · 印刷页 " + escape(s.printed) : "") +
+  const part = s.document ? " · 资料 " + escape(s.document) + " · 原段 P" + escape(s.documentSpan) : "";
+  const code = s.kind === "codePart" ? " · 长代码片段（请结合相邻段阅读）" : "";
+  if (!s.page) return part + code;
+  return part + code + " · 文件第 " + escape(s.page) + " 页" + (s.printed ? " · 印刷页 " + escape(s.printed) : "") +
     (s.heading ? " · " + escape(s.heading) : "") + (s.edited ? " · 已校订" : "");
 }
 
@@ -120,7 +122,8 @@ export function hitsList(hits) {
 }
 
 export function findForm(source) {
-  return `<section class="saved"><label>查找出处<input id="query" maxlength="80" placeholder="关键词或段号，例如 P3"></label>
+  return `<div id="bookInfo" data-id="${escape(source.id)}"></div>
+    <section class="saved"><label>查找出处<input id="query" maxlength="80" placeholder="关键词或段号，例如 P3"></label>
     <div class="actions">${button("find","查找","outline")}<small>仅检索本版本已保存的文字和标题。</small></div>
     <div id="hits" aria-live="polite">${hitsList(source.lastHits)}</div></section>`;
 }

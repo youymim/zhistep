@@ -10,13 +10,43 @@ from playwright.sync_api import expect, sync_playwright
 from browser_check import serve, press, fit
 
 
+def check_reminders(page, base):
+    # Advance the browser clock only. Use the real app timer, draft and visibility guards.
+    page.clock.install()
+    page.goto(base)
+    press(page, "休息提醒")
+    press(page, "番茄钟 · 25 分钟")
+    press(page, "继续上课")
+    draft = page.locator("#draft")
+    expect(draft).to_be_visible()
+    draft.fill("提醒不会清空我的输入")
+    page.clock.run_for(25 * 60 * 1000)
+    expect(page.locator("dialog")).to_contain_text("休息一下")
+    press(page, "延后 5 分钟")
+    page.clock.run_for(5 * 60 * 1000)
+    press(page, "关闭提醒")
+    page.clock.run_for(46 * 60 * 1000)
+    expect(page.locator("dialog")).not_to_be_visible()
+    expect(draft).to_have_value("提醒不会清空我的输入")
+    press(page, "暂停")
+    press(page, "休息提醒")
+    press(page, "课堂休息 · 45 分钟")
+    press(page, "继续上课")
+    expect(draft).to_have_value("提醒不会清空我的输入")
+    page.clock.run_for(45 * 60 * 1000)
+    press(page, "继续学习")
+    expect(draft).to_have_value("提醒不会清空我的输入")
+    print("PASS opt-in reminders, postpone, disable, resume after 45 min with draft (virtual clock)")
+
+
 def check(page):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.set_default_timeout(5000)
     page.on("dialog", lambda d: d.accept())
-    expect(page.locator(".daily")).to_contain_text("自由学习")
-    expect(page.locator('[data-do="quickTime"]')).to_have_count(0)
+    expect(page.locator(".hero")).to_contain_text("自由学习")
+    expect(page.locator(".daily")).to_have_count(0)
+    expect(page.locator('[data-do="quickTime"]')).to_be_visible()
     fit(page)
     press(page, "学习计划")
     expect(page.locator(".schedule").first).to_contain_text("建议顺序")
@@ -97,6 +127,7 @@ def check(page):
     press(page,"10 分钟")
     press(page,"更新今天")
     expect(page.locator(".daily")).to_contain_text("核对索引边界")
+    page.get_by_text("今日建议与复习", exact=True).click()
     press(page,"继续学习")
     expect(page.locator(".schedule")).to_contain_text("对比两次查询")
     press(page,"记为完成")
@@ -111,6 +142,7 @@ def check(page):
     page.locator('[data-do="library"]').click()
     page.locator("#material").fill("# 缓存\n命中时先读已有结果。")
     press(page,"保存并预览")
+    page.get_by_text("自选范围与离线练习", exact=True).click()
     press(page,"加入学习计划")
     press(page,"加入计划")
     expect(page.locator(".topic summary").last).to_contain_text("解释缓存的用途")
@@ -139,7 +171,7 @@ def check(page):
     press(page, "0 分钟")
     press(page, "更新今天")
     expect(page.locator(".daily")).to_contain_text("仍可学习")
-    press(page,"继续学习")
+    press(page,"继续上课")
     expect(page.locator("#draft")).to_have_value("到时仍应保留")
     page.wait_for_timeout(1100)
     expect(page.locator("dialog")).not_to_be_visible()
@@ -157,7 +189,7 @@ def check(page):
     expect(page.locator(".schedule").last).to_contain_text("有效学习 180 分钟")
     page.locator(".back").click()
     expect(page.locator(".daily")).to_contain_text("自由学习")
-    press(page, "继续学习")
+    press(page, "继续上课")
     expect(page.locator("#draft")).to_have_value("到时仍应保留")
     page.wait_for_timeout(1100)
     expect(page.locator("dialog")).not_to_be_visible()
@@ -170,7 +202,7 @@ def check(page):
     page.locator('dialog [data-do="savePoint"]').click()
     expect(page.locator(".topic summary").last).to_contain_text("整理 Python 数据")
     assert not errors, errors
-    print("PASS planning UI: budget, goals, C lock, review, time correction, reading and responsive layout")
+    print("PASS planning UI: goals, C lock, review, time correction, reading and responsive layout")
 
 
 if __name__ == "__main__":
@@ -184,5 +216,7 @@ if __name__ == "__main__":
                 page = browser.new_page()
                 page.goto(base)
                 check(page)
+                page.close()
+                check_reminders(browser.new_page(), base)
             finally:
                 browser.close()

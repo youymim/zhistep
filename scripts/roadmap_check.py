@@ -98,6 +98,10 @@ def classroom(action, data):
                     private=dict(solution=ANSWERS[int(applied)], trap="弄反处理顺序",
                                  hints=["先确认谁还在等待。", "比较留下的两个任务的到达时间。"],
                                  criteria=[dict(id="R1", requirement=task, accept="表达相同顺序即可")]))
+    if action == "turn":
+        assert "private" not in data and "item" not in data
+        assert data["student"] in [*ANSWERS, "先打印丙，再打印甲"]
+        return dict(action="answer", source_ids=ids, reply="")
     assert action == "grade"
     correct = data["answer"] == ANSWERS[int(applied)]
     assert correct or (applied and data["answer"] == "先打印丙，再打印甲")
@@ -134,7 +138,7 @@ def exercise(browser):
         action = system["content"].split("动作 ")[1].split("。")[0]
         data = json.loads(user["content"])
         assert "roadmap-test-only" not in str(payload)
-        if action != "grade":
+        if action not in ("grade", "turn"):
             assert all(answer not in user["content"] for answer in ANSWERS)
         calls.append(action)
         result = (analyze(data) if action == "analyze" else
@@ -189,51 +193,57 @@ def exercise(browser):
         fit(page)
         page.reload()
         click("routeNext")
+        dialog.locator("summary").click()
         expect(dialog).to_contain_text("从队尾加入")
         expect(dialog).not_to_contain_text("初版")
         expect(dialog).not_to_contain_text("打印机")
         press(page, "取消")
         assert calls == ["analyze", "roadmap"] and not server.home()["runs"]
         click("routeNext")
-        click("startSection")
+        press(page, "确认发送并上课")
         expect(page.locator("#draft")).to_be_visible()
         assert calls == ["analyze", "roadmap", "plan", "lesson"]
         page.locator("#draft").fill(ANSWERS[0])
-        press(page, "提交回答")
-        press(page, "查看小结")
+        press(page, "发送")
+        expect(main).to_contain_text("本课小结")
+        press(page, "返回首页")
         click("roadmap")
         expect(main).to_contain_text("独立完成")
         expect(main).not_to_contain_text("等待前置")
-        assert calls == ["analyze", "roadmap", "plan", "lesson", "grade"]
+        assert calls == ["analyze", "roadmap", "plan", "lesson", "turn", "grade"]
         recommended("打印任务调度", "study", "advance")
         click("routeNext")
+        dialog.locator("summary").click()
         expect(dialog).to_contain_text("打印机按到达顺序")
         expect(dialog).not_to_contain_text("从队尾加入")
-        click("startSection")
+        press(page, "确认发送并上课")
         page.locator("#draft").fill("先打印丙，再打印甲")
-        press(page, "提交回答")
-        press(page, "补充作答")
+        press(page, "发送")
+        expect(main).to_contain_text("撤销操作没有改变其他人的先后顺序")
+        expect(page.locator("#draft")).to_be_editable()
         page.locator("#draft").fill(ANSWERS[1])
-        press(page, "提交回答")
-        press(page, "查看小结")
+        press(page, "发送")
+        expect(main).to_contain_text("本课小结")
+        press(page, "返回首页")
         click("roadmap")
         expect(main).to_contain_text("优先补练")
         expect(main).to_contain_text("订正完成")
         recommended("打印任务调度", "review", "support")
         fit(page)
-        assert calls == ["analyze", "roadmap", "plan", "lesson", "grade", "plan", "lesson", "grade", "grade"]
-        page.goto(ORIGIN + "/index.html#home")
+        assert calls == ["analyze", "roadmap", "plan", "lesson", "turn", "grade", "plan", "lesson", "turn", "grade", "turn", "grade"]
         click("routeNext")
-        click("beginReview")
+        press(page, "授权上课")
+        press(page, "确认发送并上课")
         expect(main).to_contain_text("打印机空闲后怎样执行")
         expect(main).not_to_contain_text("可以把等待顺序")
         page.locator("#draft").fill(ANSWERS[1])
-        press(page, "提交回答")
-        press(page, "查看小结")
+        press(page, "发送")
+        expect(main).to_contain_text("本课小结")
+        press(page, "返回首页")
         click("roadmap")
         expect(main).to_contain_text("暂时没有新任务")
         assert not server.roadmap_view()["next"]
-        assert calls[-2:] == ["lesson", "grade"]
+        assert calls[-3:] == ["lesson", "turn", "grade"]
         page.get_by_text("更改目标", exact=False).first.click()
         count = len(prompts)
         click("mapStart")

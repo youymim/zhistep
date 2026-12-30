@@ -59,6 +59,9 @@ def exercise(browser):
             else:
                 result = dict(units=[dict(goal="了解出版背景", priority="C", reason="对排查队列没有影响。",
                                           task="略读", source_ids=["P5"], requires=[])])
+        elif action == "turn":
+            assert data["student"] == "乙，因为它比丙先来"
+            result = dict(action="answer", reply="", source_ids=ids)
         elif action == "lesson":
             assert data["unit"]["priority"] == "S"
             result = dict(public=dict(explanation="把队列想成排队买票。新来的人排到最后，窗口每次只服务最前面的人。想判断下一位是谁，可以先划去已经办完的人。",
@@ -83,36 +86,33 @@ def exercise(browser):
         page.locator("#filename").fill("数据结构 · 队列")
         page.locator("#material").fill(SAMPLE)
         press(page, "保存并预览")
-        press(page, "DeepSeek 自动上课")
+        press(page, "开始上课")
         page.locator("#apiKey").fill("test-credential")
         press(page, "测试并接入")
         press(page, "继续上课")
         expect(page.locator("dialog")).not_to_contain_text("初版")
         press(page, "取消")
         assert not calls and not server.home()["runs"]
-        press(page, "DeepSeek 自动上课")
+        press(page, "开始上课")
         fit(page)
         press(page, "确认发送并上课")
         expect(page.locator("#draft")).to_be_visible()
-        expect(page.locator(".priority-line")).to_contain_text("核心必会")
+        expect(page.locator("#thread")).to_contain_text("预测请求的处理顺序")
         assert calls == [("plan", ["P1", "P2", "P3"]), ("lesson", ["P2"])]
         fit(page)
         page.locator("#draft").fill("乙，因为它比丙先来")
         press(page, "暂停")
-        press(page, "继续学习")
+        press(page, "继续上课")
         expect(page.locator("#draft")).to_have_value("乙，因为它比丙先来")
-        press(page, "提交回答")
-        press(page, "查看小结")
-        expect(page.locator("main")).to_contain_text("暂时跳过")
-        assert calls[-1] == ("grade", ["P2"])
-        press(page, "返回首页")
+        press(page, "发送")
+        expect(page.locator("main")).to_contain_text("本课小结")
+        expect(page.locator("main")).to_contain_text("你用到达先后")
+        assert calls[-3:] == [("turn",["P2"]),("grade",["P2"]),("plan",["P4","P5"])]
+        assert len(calls) == 5
         page.reload()
-        press(page, "继续下一节")
-        expect(page.locator("dialog")).to_contain_text("初版")
-        expect(page.locator("dialog")).not_to_contain_text("先进先出")
-        press(page, "确认发送并上课")
-        expect(page.locator("main")).to_contain_text("本节以背景知识为主")
-        assert calls[-1] == ("plan", ["P4", "P5"]) and len(calls) == 4
+        expect(page.locator("main")).to_contain_text("你用到达先后")
+        press(page, "查看记录")
+        expect(page.locator("dialog")).to_contain_text("暂时跳过")
         assert not errors, errors
     page.close()
 

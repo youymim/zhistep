@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import socket
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 from pypdf import PdfReader, PdfWriter
@@ -79,6 +80,73 @@ def check_text_batches(page, base):
     print("PASS >800 kB TXT/Markdown, batch navigation, CRLF and Unicode round trip, fenced code")
 
 
+def check_whole(page, base):
+    writer = PdfWriter()
+    parts = PdfReader(BytesIO(synthetic_pdf()))
+    for _ in range(34):
+        for part in parts.pages:
+            writer.add_page(part)
+    pdf = BytesIO()
+    writer.write(pdf)
+    raw = {"name":"原理.pdf", "mimeType":"application/pdf", "buffer":pdf.getvalue()}
+    # Interrupt after the first durable batch and keep the real application state machine intact.
+    def block_after_first(route):
+        data = route.request.post_data_json
+        if data["op"] == "batch" and data["cursor"] >= 20:
+            route.abort()
+        else:
+            route.continue_()
+    page.route("**/api/books", block_after_first)
+    page.locator("#bookFile").set_input_files(raw)
+    progress = page.locator("#bookJobs")
+    expect(progress).to_contain_text("20 / 102", timeout=15000)
+    expect(progress.locator('[data-do="bookStudy"]')).to_be_visible()
+    first = progress.locator("[data-entry]").get_attribute("data-entry")
+    preview = page.request.get(base + "/api/source/" + first).json()
+    assert "print(stock)" in preview["original"]
+    press(page, "暂停导入")
+    expect(progress).to_contain_text("已暂停")
+    page.unroute("**/api/books")
+    page.reload()
+    expect(progress).to_contain_text("已暂停")
+    press(page, "继续导入")
+    expect(progress.locator("[data-entry]")).to_have_count(0, timeout=30000)
+    entry = page.locator('#libraryItems [data-value="' + first + '"][data-do="source"]')
+    expect(entry).to_have_count(1, timeout=30000)
+    final = page.request.get(base + "/api/source/" + first).json()
+    assert final["spans"][:len(preview["spans"])] == preview["spans"]
+    assert final["spans"][-1]["page"] == 102
+    page.locator("#bookFile").set_input_files(raw)
+    expect(progress).to_contain_text("已跳过 34 页")
+    expect(page.locator('#libraryItems [data-do="source"]')).to_have_count(5)
+    fit(page)
+    progress.locator('[data-do="bookStudy"]').click()
+    expect(page.locator("#apiKey")).to_be_visible()
+    page.locator("dialog [data-do='close']").click()
+    page.locator("#query").fill("P102")
+    press(page, "查找")
+    page.locator('#hits [data-value="102"]').click()
+    expect(page.locator(".located")).to_contain_text("文件第 102 页")
+    page.locator(".back").click()
+    docx = BytesIO()
+    with ZipFile(docx, "w") as archive:
+        archive.writestr("word/document.xml", (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+            '<w:p><w:r><w:t>检查缓存</w:t></w:r></w:p></w:body></w:document>').encode())
+    page.locator("#bookFile").set_input_files({"name":"表格.docx","mimeType":"application/zip","buffer":docx.getvalue()})
+    expect(page.locator('#libraryItems [data-do="source"]')).to_have_count(6)
+    page.locator("#collection summary").click()
+    expect(page.locator("#collectionItems label")).to_have_count(6)
+    page.locator("#collectionItems label").filter(has_text="原理.pdf").locator("input").check()
+    page.locator("#collectionItems label").filter(has_text="表格.docx").locator("input").check()
+    page.locator("#collectionTitle").fill("同一门课")
+    press(page, "保存合集并预览")
+    expect(page.locator("#P1")).to_contain_text("检查缓存")
+    expect(page.locator("#P2")).to_contain_text("资料 2 · 原段 P1 · 文件第 1 页")
+    fit(page)
+    print("PASS whole 102-page PDF, interruption, first lesson, pause/reopen, deduplication, DOCX collection")
+
+
 def main():
     with TemporaryDirectory() as directory, sync_playwright() as playwright:
         with socket.socket() as sock:
@@ -94,6 +162,7 @@ def main():
             page.goto(base + "/#library")
             check_pdf_batches(page)
             check_text_batches(page, base)
+            check_whole(page, base)
             assert not errors, errors
             browser.close()
 

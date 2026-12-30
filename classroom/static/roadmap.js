@@ -49,8 +49,7 @@ function chapterList({rows, usage, next}) {
         <div>${button("analysisDetail","分析依据","link","list",r.id)}${button("source","查看资料","link","file",r.sourceId)}</div></div>
       </li>`;
     }).join("")}</ol>
-    <small>本次分析与规划 ${usage.calls.length} 次请求，估算含预留 ${(usage.reserved ?? 0).toFixed(4)} 美分。${usage.pastCalls ?
-      `先前同一规划另有 ${usage.pastCalls} 次请求，约 ${usage.pastCost.toFixed(4)} 美分。` : ""}以供应商账单为准。</small>`;
+    <small>本次分析与规划 ${usage.calls.length} 次请求，${usage.current?.cost == null ? "用量或费率待核对" : "估算不超过 ¥" + usage.current.cost.toFixed(4)}。以供应商账单为准。</small>`;
 }
 
 const number = n => n.toLocaleString("zh-CN");
@@ -78,16 +77,14 @@ export function quote(data, goal) {
   const unchanged = data.id && data.goal === goal && !data.analysisBatches;
   const completed = data.draftGoal === goal ? data.completed : 0;
   const total = unchanged ? 0 : data.batches - completed;
-  const budget = data.batches ? data.budget / data.batches * total : 0;
-  return {unchanged, total, budget, completed, plans:data.planBatches - completed};
+  return {unchanged, total, completed, plans:data.planBatches - completed};
 }
 
 export function priceLine(data, goal) {
   const q = quote(data, goal);
   if (q.unchanged) return "当前目标和资料未变，已沿用现有路线，不会再次调用模型。";
-  if (!data.prices) return "费率未知，已暂停付费请求。";
   const resume = q.completed ? `已保留 ${q.completed} 批规划。` : "";
-  return `${resume}全文分析 ${data.analysisBatches} 批 · 求职规划 ${q.plans} 批 · 含重试预算上限 ${q.budget} 美分。以 DeepSeek 账单为准。`;
+  return `${resume}全文分析 ${data.analysisBatches} 批 · 求职规划 ${q.plans} 批 · 按实际用量收费。以 DeepSeek 账单为准。`;
 }
 
 function setup(data) {
@@ -117,7 +114,7 @@ function setup(data) {
         "已保存全部分析结果。更换求职目标时可直接使用，无需重发全文。"}
         规划时发送目标、目录、分析结果和原文短引，不发送答题记录。</p>
       <small id="mapPrice" aria-live="polite">${priceLine(data, goal)}</small>
-      <div class="actions">${data.prices ? button("mapStart",data.analysisBatches ? "分析全文并规划" : "使用已有分析规划","primary","layers") : ""}
+      <div class="actions">${button("mapStart",data.analysisBatches ? "分析全文并规划" : "使用已有分析规划","primary","layers")}
       ${button("library","再导入一门课","outline","file")}</div>`}
     </div>`;
 }
@@ -143,5 +140,5 @@ export function confirmMap(data, goal, q) {
   const send = data.analysisBatches ?
     `全文分析 · 将发送待分析的 ${number(data.sendCharacters)} 字正文和对应标题，按内容去重。${data.analysisBatches} 批。` :
     "已复用本机分析，不会重发全文。";
-  return confirm(`确认发送至 DeepSeek？\n${send}\n规划 · ${q.plans} 批，发送目标、课程名、章节目录、分析结果和原文短引。\n目标 · ${goal || data.defaultGoal}\n请核对许可范围。分析结果保存在本机。\n共 ${q.total} 批，含重试最多 ${2*q.total} 次请求，预算 ${q.budget} 美分。每次最多输出 4096 tokens。\n每百万 tokens 输入 ${data.prices.input} 美元，输出 ${data.prices.output} 美元。以供应商账单为准。`);
+  return confirm(`确认发送至 DeepSeek？\n${send}\n规划 · ${q.plans} 批，发送目标、课程名、章节目录、分析结果和原文短引。\n目标 · ${goal || data.defaultGoal}\n请核对许可范围。分析结果保存在本机。\n共 ${q.total} 批，按实际用量收费。每批生成异常最多修正一次。可以随时停止，已发送的请求可能计费。以供应商账单为准。`);
 }

@@ -1,10 +1,20 @@
 """Local prompt builder and output checks. Does not perform network requests."""
 import json
+import re
+import unicodedata
 from pathlib import Path
 from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parent
-ACTIONS = ('plan','lesson','grade','clarify','review','analyze','roadmap')
+ACTIONS = ('plan','lesson','grade','clarify','review','analyze','roadmap','turn')
+
+
+class OutputIssue(ValueError):
+    """Never attach the response, a quote or an untrusted property name to an error."""
+    def __init__(self, reason, path=""):
+        super().__init__(reason)
+        self.reason = reason
+        self.path = path
 
 def read(path):
     return json.loads((ROOT / path).read_text(encoding='utf-8'))
@@ -63,6 +73,34 @@ def roadmap_input(data):
             require(isinstance(row,dict) and 'id' not in row and item.is_valid(row | {'id':chapter['id']}),
                     'invalid chapter analysis')
 
+def example_shape(action, data, spec):
+    """Only program-issued references may cross into the system message."""
+    shape = read(f'prompts/{action}.shape.json')
+    if action in ('plan', 'lesson', 'clarify', 'review', 'turn'):
+        ids = [s['id'] for s in data['sources']]
+        require(ids and all(re.fullmatch(r'[A-Za-z0-9_-]{1,64}', i) for i in ids), 'bad input ids')
+        obj, fields = shape, spec['properties']
+        if action == 'lesson':
+            obj, fields = shape['public'], fields['public']['properties']
+            if data.get('unit', {}).get('priority') == 'B':
+                spec['properties']['private']['properties']['criteria']['maxItems'] = 1
+        elif action == 'plan':
+            obj, fields = shape['units'][0], fields['units']['items']['properties']
+            if data.get('route', {}).get('priority') == 'B':
+                obj['priority'] = 'B'
+        obj['source_ids'] = ids[:1]
+        fields['source_ids'].update(uniqueItems=True, maxItems=min(6, len(ids)))
+        fields['source_ids']['items'] = {'enum': ids}
+    elif action == 'grade':
+        # Old free-form criterion names stay entirely in the user role.
+        rows = data['item']['private']['criteria']
+        shape['checks'] = [dict(id=row['id'] if re.fullmatch(r'R[0-9]{1,3}', row['id'])
+                                else f'<判据 {n} 的原 id>', status='missing', quote='')
+                           for n, row in enumerate(rows, 1)]
+        shape['verdict'] = 'incorrect'
+    return shape
+
+
 def messages(action, data):
     require(action in ACTIONS, 'unknown action')
     if action=='analyze':
@@ -71,40 +109,106 @@ def messages(action, data):
         roadmap_input(data)
     parts = [(ROOT / f'prompts/{p}.txt').read_text(encoding='utf-8') for p in ('base', action)]
     dump = lambda x: json.dumps(x, ensure_ascii=False, separators=(',',':'))
-    parts += ['成功结构 JSON Schema',dump(schema(action)),'阻塞结构 JSON Schema',dump(schema('blocked')),
-              '以下只展示 JSON 形状。所有占位文本都应替换，枚举值按当前内容选择。',dump(read(f'prompts/{action}.shape.json'))]
+    spec = schema(action)
+    shape = example_shape(action, data, spec)
+    if 'sources' in data and action != 'grade':
+        parts.append('本轮可引用的来源标识为 ' + dump([s['id'] for s in data['sources']]) +
+                     '。每项只引用用到的来源，不得重复。一个来源就只填一次，不要补齐数组。')
+    blocked = schema('blocked')
+    if action == 'lesson':
+        blocked['properties']['need']['maxLength'] = 300
+    parts += ['成功结构 JSON Schema',dump(spec),'阻塞结构 JSON Schema',dump(blocked),
+              '以下只展示 JSON 形状。所有占位文本都应替换，枚举值按当前内容选择。',dump(shape)]
     return [dict(role='system',content='\n'.join(parts)), dict(role='user',content=dump(data))]
 
 def unique(entries):
     d = dict(entries)
-    require(len(entries)==len(d),'duplicate key')
+    if len(entries) != len(d):
+        raise OutputIssue('duplicate_key')
     return d
+
+
+def decode(content, finish_reason):
+    if finish_reason != 'stop':
+        raise OutputIssue('truncated' if finish_reason == 'length' else 'unfinished', 'finish_reason')
+    if not isinstance(content, str):
+        raise OutputIssue('format', 'content')
+    text = content.strip().removeprefix('\ufeff').strip()
+    if not text:
+        raise OutputIssue('empty', 'content')
+    # Only remove an exact enclosing JSON fence. Never guess a missing bracket,
+    # drop trailing text, repair identifiers or discard additional objects.
+    fence = re.fullmatch(r'```(?:json)?[ \t]*\r?\n(.+?)\r?\n```', text, re.S | re.I)
+    if fence:
+        text = fence.group(1)
+    try:
+        out = json.loads(text, object_pairs_hook=unique)
+    except json.JSONDecodeError:
+        raise OutputIssue('invalid_json', 'content') from None
+    if not isinstance(out, dict):
+        raise OutputIssue('format', 'content')
+    return out
+
+
+def discloses(text, solution):
+    """A short answer can occur in given conditions or examples without being asserted."""
+    def compact(value):
+        return ''.join(unicodedata.normalize('NFKC', value).casefold().split())
+    answer = compact(solution).rstrip("。.")
+    body = compact(text)
+    if not answer:
+        return False
+    if answer == body.rstrip("。."):
+        return True
+    # A marked answer is a leak even if the solution includes a longer explanation.
+    if re.search(r'(?:正确答案|参考答案|本题答案|答案|正解)(?:就是|是|为|等于|:|=)(?!什么|多少|哪|否|[?？])', body):
+        return True
+    if len(answer) >= 8 and not answer.isnumeric():
+        return answer in body
+    if answer not in body:
+        return False
+    token = re.escape(answer)
+    if answer[-1].isdigit():
+        token += r'(?!\d)'
+    return bool(re.search(r'(?:结果|结论|输出|打印|最终|所以|因此|需要|应当|应选|选择|一共|共计|保留|占用)'
+                          r'(?:就是|是|为|等于|:|=|了|要)?[「“\x60]*' + token, body))
 
 def validate(action, data, content, finish_reason='stop'):
     require(action in ACTIONS,'unknown action')
-    require(finish_reason=='stop' and isinstance(content,str) and content.strip(), 'incomplete response')
-    out = json.loads(content, object_pairs_hook=unique)
-    require(isinstance(out,dict),'expected object')
+    out = decode(content, finish_reason)
     blocked = 'blocked' in out
     Draft202012Validator(schema('blocked' if blocked else action)).validate(out)
     if blocked:
         require(out['need'].strip(),'empty request')
         return out
-    def sources(node):
+    def sources(node, prefix=''):
         ids = node['source_ids']
-        require(len(ids)==len(set(ids)) and set(ids) <= {s['id'] for s in data['sources']}, 'bad source')
+        if len(ids) != len(set(ids)):
+            raise OutputIssue('duplicate_source', prefix + 'source_ids')
+        if not set(ids) <= {s['id'] for s in data['sources']}:
+            raise OutputIssue('unknown_source', prefix + 'source_ids')
     def filled(*strings):
-        require(all(t.strip() for t in strings), 'blank field')
+        require(all(visible(t) for t in strings), 'blank field')
     if action=='lesson':
         public,private=out['public'],out['private']
-        sources(public)
+        sources(public, 'public.')
         filled(public['exercise'],public['explanation'],private['solution'],private['trap'],*private['hints'])
-        ids=[row['id'] for row in private['criteria']]
-        require(len(ids)==len(set(ids)),'duplicate criterion')
+        criteria = private['criteria']
+        for field in ('id', 'requirement'):
+            values = {''.join(row[field].split()).casefold() for row in criteria}
+            if len(values) != len(criteria):
+                raise OutputIssue('duplicate_criterion', 'private.criteria.' + field)
         for row in private['criteria']:
             filled(*row.values())
-        require(private['hints'][0].strip()!=private['hints'][1].strip(),'duplicate hints')
-        require(private['solution'].strip() not in public['exercise']+public['explanation'],'solution copied')
+        if private['hints'][0].strip() == private['hints'][1].strip():
+            raise OutputIssue('duplicate_hint', 'private.hints')
+        for field in ('exercise', 'explanation'):
+            if discloses(public[field], private['solution']):
+                raise OutputIssue('solution_leak', 'public.' + field)
+            if any(s.strip() in public[field] for s in [*private['hints'], private['trap']]):
+                raise OutputIssue('hint_leak', 'public.' + field)
+    elif action=='turn':
+        sources(out)
     elif action=='analyze':
         texts = analysis_scope(data)
         rows = out['parts']
@@ -126,8 +230,8 @@ def validate(action, data, content, finish_reason='stop'):
             available.add(row['id'])
     elif action=='plan':
         seen = set()
-        for node in out['units']:
-            sources(node)
+        for i, node in enumerate(out['units']):
+            sources(node, f'units[{i}].')
             filled(node['goal'],node['task'],node['reason'],*node['requires'])
             identity = (''.join(node['goal'].split()), frozenset(node['source_ids']))
             require(identity not in seen, 'duplicate learning goal')

@@ -19,7 +19,7 @@ SHIM = """
 window.chrome ??= {};
 const webview = window.chrome.webview = new EventTarget();
 webview.postMessage = (data) => {
-  if (typeof data === "string") { window.closeReport = data; return; }
+  if (typeof data === "string") { document.body.dataset.closeReport = data; return; }
   window.rpc(data).then(reply => webview.dispatchEvent(new MessageEvent("message",{data:reply})));
 };
 """
@@ -34,10 +34,11 @@ def static(route):
 
 
 def test(browser, db, first):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AI_PROVIDER", "DEEPSEEK_"))}
     worker = subprocess.Popen(
         [str(APP / "runtime/python.exe") if os.name == "nt" else sys.executable,
          "-B", "-u", "-X", "utf8", "-m", "classroom.desktop"],
-        cwd=APP / "runtime/app", env=os.environ | {"ZHISTEP_DB": str(db)},
+        cwd=APP / "runtime/app", env=env | {"ZHISTEP_DB": str(db)},
         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     )
     page = browser.new_page()
@@ -65,7 +66,7 @@ def test(browser, db, first):
             page.get_by_role("button", name="课程重点", exact=True).click()
             expect(page.locator('[data-point="append"] .priority')).to_have_text("S")
             page.locator(".back").click()
-        page.get_by_role("button", name="试一节 Python 课" if first else "继续学习").click()
+        page.get_by_role("button", name="试一节 Python 课" if first else "继续上课", exact=True).click()
         draft = page.locator("#draft")
         expect(draft).to_be_visible()
         if first:
@@ -82,6 +83,7 @@ def test(browser, db, first):
             press("暂停")
             page.locator('[data-do="library"]').click()
             check_pdf(page, expect)
+            page.get_by_text("自选范围与离线练习", exact=True).click()
             press("用选段上课")
             press("离线备课")
             press("生成小节计划")
@@ -98,7 +100,7 @@ def test(browser, db, first):
             press("请求复核建议")
             expect(page.get_by_text("复核建议", exact=True)).to_be_visible()
         page.evaluate("chrome.webview.dispatchEvent(new MessageEvent('message',{data:'prepare-close'}))")
-        page.wait_for_function("window.closeReport === 'saved'", timeout=4500)
+        expect(page.locator("body")).to_have_attribute("data-close-report", "saved", timeout=4500)
         assert not errors, errors
     finally:
         page.close()

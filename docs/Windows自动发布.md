@@ -1,5 +1,19 @@
 # 知阶 · Windows 自动打包与 GitHub Releases 发布提示词
 
+<!-- zhistep-downloads -->
+仅在安装版、便携版和校验文件均通过匿名下载验证后更新此处。
+<!-- /zhistep-downloads -->
+
+## 运行和恢复
+
+- [工作流](../.github/workflows/release-windows.yml) 监听 main 推送。使用 [GitHub Actions 的多项等待队列](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) 串行处理，最多 100 项等待。以推送的完整前后 SHA 做本地差异检查。缺少起点时按 main 第一父链和已有 push 运行记录补查，并在后续推送时补查尚未处理的排队或取消记录。
+- [协调脚本](../scripts/release_windows.py) 核对标签、预发布、草稿和在途分配。版本预留文件随本次运行保存，公开后以发布说明中的完整提交和构建记录恢复映射。源码基准在 [classroom/version.py](../classroom/version.py)。不要移动历史标签或覆盖附件。
+- 演练请在 Actions 选择 Windows x64 课堂体验版、main，保留 build_only 勾选。正式补跑取消勾选，recover_sha 可填 main 上需恢复的完整推送 SHA。先检查该 SHA 的原工作流状态，优先重跑失败作业。测试失败时修复代码后重新推送，切勿直接上传本机文件。
+- 若已经创建草稿，保留发布说明中的构建标记，在构建附件 30 天保留期内恢复，复用原运行产物，只补缺失附件。上传不完整、已有附件不符或来源无法核实时停止。若已公开，重跑只验证原标签和匿名下载，再尝试写回文档。写回在最新 main 上只替换四份文档的下载区，保留其他内容，遇到更新版本不回退。
+- 发布通过 [GitHub Releases API](https://docs.github.com/en/rest/releases/releases) 创建体验版，保持 Pre-release。当前未签名。仓库变量 REQUIRE_SIGNATURE 设为 true 会阻止未签名版本发布。运行环境和检查命令见 [Windows 桌面版说明](Windows桌面版.md)。
+
+## 交付约定
+
 你负责把 [知阶](https://github.com/youymim/zhistep) 的应用更新交付成用户可以双击安装的 Windows x64 公开体验版。接到“继续开发”时，先按[完整开发提示词](../GPT-开发任务书.md)修复课堂，同一轮完成下述发布工作。先查看 [STATUS.md](../STATUS.md)、现有工作流、标签和全部 Release，已实现的先验证再沿用。本文是交付要求，不代表工作流已上线。
 
 ## 0. 先修课堂，再发首个新版

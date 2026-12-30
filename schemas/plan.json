@@ -20,6 +20,11 @@
           "reason"
         ],
         "properties": {
+          "explanation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600
+          },
           "priority": {
             "enum": ["S", "A", "B", "C"]
           },
@@ -44,6 +49,7 @@
           },
           "source_ids": {
             "type": "array",
+            "uniqueItems": true,
             "items": {
               "type": "string",
               "minLength": 1

@@ -56,7 +56,9 @@ def start(course, previous):
 
 
 def attempts(step):
-    return [e for e in step["events"] if e["kind"] in ("原答", "补充作答")]
+    corrections = {e["attempt"]: e["grade"] for e in step["events"] if e.get("grade") and e["kind"] == "更正判定"}
+    return [e | corrections[e["id"]] if e.get("id") in corrections else e
+            for e in step["events"] if e["kind"] in ("原答", "补充作答")]
 
 
 def helped(step):
@@ -237,8 +239,6 @@ def record_grade(step, original, checked, choice="", simulated=False):
         step["state"] = "pending"
     elif checked["verdict"] == "correct":
         step["state"] = "passed"
-    elif n >= 2:
-        explain(step)
     else:
         step["state"] = "feedback"
 

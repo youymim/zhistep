@@ -18,10 +18,12 @@
       "properties": {
         "explanation": {
           "type": "string",
+          "maxLength": 600,
           "minLength": 1
         },
         "source_ids": {
           "type": "array",
+          "uniqueItems": true,
           "items": {
             "type": "string",
             "minLength": 1

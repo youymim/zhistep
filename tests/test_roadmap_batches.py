@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from classroom import pricing, providers, server
+from classroom import providers, server
 from classroom.engine import Invalid
 
 
@@ -84,7 +84,7 @@ class RoadmapBatches(unittest.TestCase):
             rows[0]["requires"] = [data["context"][0]["id"]]
         return providers.Reply(json.dumps(dict(chapters=rows)), "stop", (300, 80))
 
-    def test_preview_and_start_are_local_send_requires_consent_and_rates(self):
+    def test_preview_and_start_are_local_send_requires_consent_without_rates(self):
         self.assertRaises(Invalid, self.start)
         self.send("import", choice="目录", text="# 没有正文")
         self.assertRaises(Invalid, self.start)
@@ -95,12 +95,13 @@ class RoadmapBatches(unittest.TestCase):
         uid = self.start()
         self.assertRaises(Invalid, self.batch, uid, consent=False)
         self.rates.write_text("{}", encoding="utf-8")
-        self.assertRaises(Invalid, self.batch, uid)
-        self.assertRaises(Invalid, self.start)
         self.assertFalse(self.calls)
         self.assertFalse(self.analyses)
-        self.assertFalse(self.ledger())
-        self.assertFalse(self.ledger("analyze"))
+        self.batch(uid)
+        self.batch(uid, 1)
+        usage = server.roadmap_view()["usage"]["current"]
+        self.assertEqual(usage["input"], 800)
+        self.assertIsNone(usage["cost"])
 
     def test_interleaving_and_no_partial_publication_or_private_payloads(self):
         self.add("基础", 40)
@@ -133,7 +134,7 @@ class RoadmapBatches(unittest.TestCase):
         self.assertNotIn("synthetic-only", str(self.analyses))
         self.assertEqual([c["action"] for c in done["usage"]["calls"]],
                          ["analyze"] * analyze + ["roadmap"] * 3)
-        self.assertEqual(done["usage"]["limit"], 2 * view["batches"])
+        self.assertEqual(done["usage"]["current"]["count"], view["batches"])
         self.assertEqual([len(c["chapters"]) for c in self.calls], [20, 20, 2])
         self.assertEqual([c["course"] for c in self.calls[0]["chapters"][:4]], ["基础", "选读"] * 2)
         current = [c for call in self.calls for c in call["chapters"]]
@@ -170,26 +171,24 @@ class RoadmapBatches(unittest.TestCase):
         usage = server.roadmap_view()["usage"]
         self.assertEqual([r["status"] for r in usage["calls"]], ["invalid", "ok"])
         self.assertEqual([r["retry"] for r in usage["calls"]], [0, 1])
-        self.assertEqual((usage["limit"], usage["budget"]), (2, preview["budget"]))
-        self.assertGreater(usage["budget"], 0)
-        total = sum(pricing.estimate(preview["prices"], *pair) for pair in ((100, 20), (300, 80)))
-        self.assertEqual(usage["reserved"], total / pricing.CENT)
-        self.assertLessEqual(usage["reserved"], usage["budget"])
+        self.assertNotIn("budget", preview)
+        self.assertEqual(usage["current"]["input"], 400)
+        self.assertEqual(usage["current"]["output"], 100)
+        self.assertEqual(usage["current"]["failed"], 1)
 
-    def test_invalid_reply_that_consumed_the_budget_cannot_trigger_paid_retry(self):
+    def test_large_actual_usage_does_not_prevent_one_repair(self):
         self.add()
         self.analyze_only()
         uid = self.start()
-        # Simulate unexpectedly high metered input. A retry would exceed the confirmed budget.
         reply = providers.Reply("{}", "stop", (300_000, 50))
         with patch.object(providers.DeepSeekProvider, "complete", return_value=reply) as provider:
-            with self.assertRaisesRegex(Invalid, "预算"):
+            with self.assertRaisesRegex(Invalid, "两次"):
                 self.batch(uid)
-            provider.assert_called_once()
-        self.assertEqual(len(self.ledger()), 1)
+            self.assertEqual(provider.call_count, 2)
+        self.assertEqual(len(self.ledger()), 2)
         self.assertFalse(server.roadmap_view()["rows"])
 
-    def test_network_failure_keeps_reservation_and_honors_attempt_cap(self):
+    def test_network_failure_allows_explicit_retry_without_fabricated_charges(self):
         self.add()
         self.analyze_only()
         uid = self.start()
@@ -200,10 +199,11 @@ class RoadmapBatches(unittest.TestCase):
         for _ in range(2):
             self.interrupt = timeout
             self.assertRaises(providers.TransportError, self.batch, uid)
-        self.assertRaises(Invalid, self.batch, uid)
         self.assertEqual(len(self.calls), 2)
-        self.assertTrue(all(status == "network" and amount > 0 for status, amount in self.ledger()))
+        self.assertTrue(all(status == "network" and amount is None for status, amount in self.ledger()))
         self.assertIsNone(server.roadmap_view()["id"])
+        self.batch(uid)
+        self.assertEqual(server.roadmap_view()["usage"]["current"]["unknown"], 2)
 
     def test_cancel_during_generation_rejects_late_result_and_inhibits_retry(self):
         self.add()
@@ -214,7 +214,7 @@ class RoadmapBatches(unittest.TestCase):
             def cancel():
                 status, amount = self.ledger()[-1]
                 self.assertEqual(status, "waiting")
-                self.assertGreater(amount, 0)
+                self.assertIsNone(amount)
                 self.send("mapCancel", target=uid)
 
             self.invalid = invalid
@@ -249,9 +249,8 @@ class RoadmapBatches(unittest.TestCase):
         final = server.roadmap_view()
         self.assertEqual(final["id"], resumed)
         usage = final["usage"]
-        self.assertEqual((usage["pastCalls"], len(usage["calls"]), usage["limit"]), (3, 1, 2))
-        history = self.ledger()[2:5]
-        self.assertEqual(usage["pastCost"], sum(amount for _, amount in history) / pricing.CENT)
+        self.assertEqual((usage["pastCalls"], len(usage["calls"])), (3, 1))
+        self.assertEqual(usage["current"]["input"], 300)
         self.assertEqual(server.planner_view()["prefs"]["goal"], "测试岗")
 
     def test_changed_draft_goal_or_import_discards_cached_batches(self):
@@ -269,22 +268,17 @@ class RoadmapBatches(unittest.TestCase):
         self.assertRaises(Invalid, self.start, preview=preview)
         self.assertEqual(len(self.calls), 2)
 
-    def test_price_change_after_preview_requires_a_fresh_confirmation(self):
+    def test_unknown_rate_during_analysis_never_blocks_the_saved_range(self):
         self.add()
         self.analyze_only()
         old = server.roadmap_view()
         uid = self.start(preview=old)
-        rates = {providers.MODEL: {"input": "1.00", "output": "2.00"}}
-        self.rates.write_text(json.dumps(rates), encoding="utf-8")
-        self.assertRaises(Invalid, self.batch, uid)
-        self.assertRaises(Invalid, self.start, preview=old)
-        self.assertFalse(self.calls)
-        updated = server.roadmap_view()
-        self.assertGreater(updated["budget"], old["budget"])
-        self.batch(self.start(preview=updated))
+        self.rates.write_text("{}", encoding="utf-8")
+        self.batch(uid)
         usage = server.roadmap_view()["usage"]
-        self.assertEqual(usage["prices"], updated["prices"])
-        self.assertEqual(usage["reserved"], pricing.estimate(updated["prices"], 300, 80) / pricing.CENT)
+        self.assertIsNone(usage["current"]["cost"])
+        self.assertEqual(usage["current"]["input"], 300)
+        self.assertEqual(len(self.calls), 1)
 
     def test_goal_change_during_generation_cannot_overwrite_preferences(self):
         self.add()

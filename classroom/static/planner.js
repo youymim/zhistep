@@ -121,7 +121,7 @@ function settings(plan) {
     <p>默认自由学习。启用排课后会根据空闲时间安排任务，到时提醒一次，你仍可继续。</p>
     <div id="weekly" ${prefs.scheduled ? "" : "hidden"}>
       <p>填写每天的分钟数，0 表示休息。保存后按每周设置重算今天。</p>
-      <div class="budgets">${days.map((d,i) => `<label>周${d}${number("m"+i,prefs.minutes[i])}</label>`).join("")}</div>
+      <div class="weekdays">${days.map((d,i) => `<label>周${d}${number("m"+i,prefs.minutes[i])}</label>`).join("")}</div>
     </div>
     <div class="pair"><label>学习模式${select("mode",modes.map(m=>[m,m]),prefs.mode)}</label>
     <label>求职日期（可选）${field("deadline",prefs.deadline,'type="date"')}</label></div>

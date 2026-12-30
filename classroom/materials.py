@@ -15,7 +15,7 @@ OPEN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]|$)")
 
 
-def split_source(text, heading_text=""):
+def split_source(text, heading_text="", *, batch=False):
     require(text.strip() and "\x00" not in text, "请使用有正文的 UTF-8 文本。")
     spans = []
     block = offset = 0
@@ -35,6 +35,8 @@ def split_source(text, heading_text=""):
         spans.append(dict(number=len(spans) + 1, kind=kind, start=start, end=end))
 
     for line in text.splitlines(keepends=True):
+        if batch and len(spans) >= 1800 and not fence and paragraph is None:
+            return spans
         start = offset
         offset += len(line)
         if fence:
@@ -123,7 +125,7 @@ def search(source, query, first, last):
     query = query.strip().casefold()
     spans = source["spans"]
     require(query and len(query) <= 80 and 1 <= first <= last <= len(spans), "请核对关键词和选段范围。")
-    number = re.fullmatch(r"#?p(\d{1,4})", query)
+    number = re.fullmatch(r"#?p(\d{1,5})", query)
     hits = []
     for s in spans:
         n = s["number"]

@@ -1,0 +1,117 @@
+"""Offline Chromium acceptance of a continuous, interruptible teacher-led conversation."""
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from browser_check import fit, press
+from desktop_check import ORIGIN, SHIM
+from opening_check import ROOT, exercise as opening
+from test_teaching import BOOK, COPY, CORRECT, DRAFT, PRIVATE, SHOP, Teacher
+from classroom import desktop, providers, server
+
+
+def exercise(browser):
+    classroom = Teacher()
+    errors, dialogs = [], []
+    page = browser.new_page(viewport={"width": 1080, "height": 850})
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_default_timeout(8000)
+
+    def serve(route):
+        assert route.request.url.startswith(ORIGIN + "/")
+        path = route.request.url.removeprefix(ORIGIN + "/").removeprefix("static/")
+        route.fulfill(path=ROOT / "classroom/static" / path)
+
+    def reply(data):
+        result = desktop.response(json.dumps(data))
+        assert PRIVATE not in str(result) and "synthetic-only" not in str(result)
+        return result
+
+    def respond(dialog):
+        dialogs.append(dialog.message)
+        dialog.dismiss()
+
+    page.route("**/*", serve)
+    page.add_init_script(SHIM)
+    page.expose_function("rpc", reply)
+    page.on("dialog", respond)
+    draft, thread = page.locator("#draft"), page.locator("#thread")
+
+    def say(message, expected):
+        draft.fill(message)
+        press(page, "发送")
+        expect(thread).to_contain_text(expected)
+
+    with patch.object(providers.DeepSeekProvider, "request", side_effect=classroom.request):
+        page.goto(ORIGIN + "/index.html#library")
+        page.locator("#material").fill(BOOK)
+        press(page, "开始上课")
+        expect(page.locator("dialog")).to_contain_text("按实际用量收费")
+        assert not classroom.calls
+        press(page, "确认发送并上课")
+        expect(draft).to_be_visible()
+        expect(thread).to_contain_text("b[0] = 9")
+        expect(thread.locator("pre code")).to_have_count(1)
+        expect(page.locator("#budget, #limit, #warnAt")).to_have_count(0)
+        fit(page)
+        draft.fill(DRAFT)
+        press(page, "插话")
+        expect(draft).to_have_value("")
+        say("换个例子", SHOP)
+        say("刚才谁是 b", "拿到同一链接的第二个人")
+        say("讲浅点，暂时不出题", "两人一起看同一张纸。")
+        page.reload()
+        expect(thread).to_contain_text(SHOP)
+        press(page, "接着做")
+        expect(draft).to_have_value(DRAFT)
+        assert [action for action, _ in classroom.calls] == ["plan", "lesson", "turn", "turn", "turn"]
+        say(COPY, "核对赋值前后的对象数量")
+        say("能帮我一下吗", "复印一份的区别")
+        draft.fill(CORRECT)
+        draft.press("Control+Enter")
+        expect(thread).to_contain_text("再执行 b = []")
+        expect(thread).to_contain_text(COPY)
+        expect(thread).to_contain_text(CORRECT)
+        assert [action for action, _ in classroom.calls][-4:] == ["turn", "grade", "plan", "lesson"]
+        draft.fill("[4]")
+        press(page, "暂停")
+        press(page, "继续上课")
+        expect(draft).to_have_value("[4]")
+        press(page, "发送")
+        expect(thread).to_contain_text("本课小结")
+        assert not errors and not dialogs, (errors, dialogs)
+        uid = server.home()["runs"][0]["id"]
+        data = server.classroom(uid)
+        assert data["finished"] and len(data["transcript"]) == 2
+        assert "订正完成" in data["evidence"][0]["tags"]
+        assert "本次独立完成" in data["evidence"][1]["tags"]
+        assert all(c["phase"] == "persisted" for c in data["usage"]["calls"])
+        fit(page)
+        page.close()
+
+
+if __name__ == "__main__":
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH") or shutil.which("chromium"))
+        try:
+            with (tempfile.TemporaryDirectory() as tmp,
+                  patch.object(server, "DB", Path(tmp) / "teaching.sqlite3"),
+                  patch.dict(os.environ, AI_PROVIDER="deepseek", DEEPSEEK_MODEL=providers.MODEL,
+                             DEEPSEEK_API_KEY="synthetic-only"),
+                  patch.object(providers, "HTTPSConnection", side_effect=AssertionError("network"))):
+                exercise(browser)
+                print("PASS conversation, saved interruption, targeted feedback, next section and restart")
+            with patch.dict(os.environ, AI_PROVIDER="offline", DEEPSEEK_API_KEY=""):
+                for legacy in (False, True):
+                    with (tempfile.TemporaryDirectory() as tmp,
+                          patch.object(server, "DB", Path(tmp) / "opening.sqlite3"),
+                          patch.object(providers, "HTTPSConnection") as transport):
+                        opening(browser, transport.return_value, legacy)
+                        print("PASS P15 opening replay", "legacy" if legacy else "new")
+        finally:
+            browser.close()

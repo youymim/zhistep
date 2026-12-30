@@ -88,7 +88,7 @@ class RouteLessons(unittest.TestCase):
     def test_wrong_range_role_or_stale_step_is_rejected_before_generation(self):
         request = self.generate()
         self.assertEqual(self.prompts[-1][1]["goal"], roadmap.DEFAULT_GOAL)
-        study = dict(guided=True, choice="deepseek", budget=10, **request)
+        study = dict(guided=True, choice="deepseek", **request)
         for fields in (dict(target=self.advanced), dict(last=1), dict(first=2), dict(routeVersion=uuid4()),
                        dict(pace="advance"), dict(guided=False), dict(routeChapter="another")):
             self.assertRaises(Invalid, self.send, "study", **(study | fields))
@@ -104,7 +104,7 @@ class RouteLessons(unittest.TestCase):
         self.assertRaises(Invalid, self.send, "study", **study)
 
     def test_brief_prerequisite_does_not_turn_into_an_extended_lesson(self):
-        uid = self.send("study", guided=True, choice="deepseek", budget=10, **self.generate("后端开发"))
+        uid = self.send("study", guided=True, choice="deepseek", **self.generate("后端开发"))
         self.level = "S"
         with self.assertRaisesRegex(Invalid, "两次"):
             self.send("plan", target=uid, revision=0, consent=True)

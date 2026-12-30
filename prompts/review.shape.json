@@ -2,8 +2,7 @@
   "decision": "uphold",
   "reason": "<填写>",
   "source_ids": [
-    "<填写>",
-    "<填写>"
+    "<本轮实际用到的 id>"
   ],
   "repair": ""
 }

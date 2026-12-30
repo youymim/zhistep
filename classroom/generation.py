@@ -1,14 +1,16 @@
-"""Reserve each call before I/O. Never hold a database lock while waiting for a model."""
+"""One local ledger row per attempt. Keep DB locks out of model I/O."""
 import json
 import time
 from hashlib import sha256
 
 from jsonschema import ValidationError
-from contracts import messages, validate
+from contracts import OutputIssue, messages, validate
+from . import diagnostics, pricing
 from .engine import Invalid, require
-from .pricing import CENT, estimate, limits
 from .providers import DeepSeekProvider, FakeProvider, MODEL, TransportError
+from .version import VERSION, COMMIT, CHANNEL
 
+# Keep the old table readable. Its reserved column is historical, never a cost.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS calls(
     token TEXT, seq INTEGER, target TEXT, revision INTEGER, action TEXT, model TEXT,
@@ -16,22 +18,81 @@ CREATE TABLE IF NOT EXISTS calls(
     input INTEGER, output INTEGER, reserved INTEGER, PRIMARY KEY(token, seq)
 );
 CREATE INDEX IF NOT EXISTS calls_target ON calls(target);
+CREATE TABLE IF NOT EXISTS call_details(
+    token TEXT, seq INTEGER, low INTEGER, high INTEGER, retry_after REAL,
+    data TEXT NOT NULL, PRIMARY KEY(token, seq)
+);
+CREATE TRIGGER IF NOT EXISTS delete_call_details AFTER DELETE ON calls
+BEGIN DELETE FROM call_details WHERE token=old.token AND seq=old.seq; END;
 """
 
 
+def _amount(n):
+    return None if n is None else n / pricing.UNIT
+
+
+def persisted(db, cmd):
+    """Advance this marker within the same transaction as the successful write.
+
+    A rollback leaves 'validated' on the separately committed call receipt.
+    Failed attempts and ignored responses never become successful writes.
+    """
+    db.execute("""UPDATE call_details SET data=json_set(data,'$.phase','persisted')
+                  WHERE token=? AND json_extract(data,'$.phase')='validated'""", (str(cmd.token),))
+
+
+def totals(db, scope="", params=()):
+    # No estimation for historical rows without usage or a matching tariff.
+    count, inputs, outputs, failed, unknown, unpriced, low, high = db.execute("""
+        SELECT COUNT(*), SUM(input), SUM(output),
+            SUM(status NOT IN ('ok','waiting')),
+            SUM((input IS NULL OR output IS NULL) AND json_extract(data,'$.sent') IS NOT 0),
+            SUM((high IS NULL OR model!=?) AND json_extract(data,'$.sent') IS NOT 0),
+            SUM(low), SUM(high)
+        FROM calls LEFT JOIN call_details USING(token,seq)
+        WHERE model!='offline-1' """ + scope, (MODEL, *params)).fetchone()
+    return dict(count=count, input=inputs, output=outputs, failed=failed or 0,
+                unknown=unknown or 0, unpriced=unpriced or 0,
+                lowCost=None if unpriced else _amount(low), cost=None if unpriced else _amount(high))
+
+
 def usage(db, run):
-    rows = db.execute("""SELECT action,model,prompt,retry,ms,status,input,output,reserved
-                         FROM calls WHERE target=? ORDER BY rowid""", (run["id"],)).fetchall()
-    options = limits(run)
-    remote = run["provider"] == "deepseek"
-    known = remote and options["prices"] and all(row[1] == MODEL for row in rows)
-    total = sum(row[-1] for row in rows)
-    return dict(**options, limit=run["limit"], budget=run["budget"],
-                reserved=total / CENT if known else None,
-                warning=bool(known and total * 100 >= run["budget"] * CENT * options["warnAt"]),
-                calls=[dict(action=a, model=m, prompt=p, retry=r, ms=t, status=s,
-                            input=i, output=o, cost=amount / CENT if known else None)
-                       for a, m, p, r, t, s, i, o, amount in rows])
+    rows = db.execute("""SELECT action,model,prompt,retry,ms,status,input,output,low,high,data
+                         FROM calls LEFT JOIN call_details USING(token,seq)
+                         WHERE target=? ORDER BY calls.rowid""", (run["id"],))
+    calls = []
+    prices = None
+    for a, m, p, retry, ms, status, i, o, low, high, raw in rows:
+        detail = json.loads(raw) if raw else {}
+        prices = detail.pop("prices", None)
+        calls.append(dict(action=a, model=m, prompt=p, retry=retry, ms=ms, status=status,
+                          input=i, output=o, lowCost=_amount(low) if m == MODEL else None,
+                          cost=_amount(high) if m == MODEL else None, **detail))
+    return dict(**pricing.limits(run), calls=calls, prices=prices,
+                current=totals(db, "AND target=?", (run["id"],)),
+                today=totals(db, "AND DATE(started,'unixepoch','localtime')=DATE('now','localtime')"),
+                total=totals(db))
+
+
+def check_scope(run, data):
+    """Enforce the persisted classroom grant on actual excerpts, including reviews.
+
+    Old one-off consent still applies only to the explicit legacy operation.
+    Cross-book jobs independently check their immutable snapshot at each batch.
+    """
+    require(not run.get("revoked"), "本课授权已撤回，请重新核对发送范围。")
+    scope = run.get("scope")
+    if not scope:
+        return
+    from .turn import authorized
+    require(authorized(run), "授权状态已变更，请先核对本课的发送范围。")
+    require(scope["provider"] == "deepseek" and scope["model"] == MODEL
+            and scope["source"] == run["sourceId"], "发送范围已变更，请重新授权。")
+    selected = scope.get("selected")
+    for row in data["sources"]:
+        n = row["number"]
+        require(row["id"] == f"P{n}" and scope["first"] <= n <= scope["end"]
+                and (selected is None or n in selected), "资料超出本课授权范围，未发送。")
 
 
 def check_revision(db, run):
@@ -46,105 +107,135 @@ def check_revision(db, run):
             "课堂已更新，本次结果已丢弃。请刷新确认进度。")
 
 
+def check_depth(action, data, result):
+    if action == "plan" and data.get("route", {}).get("priority") == "B":
+        active = [u["priority"] for u in result["units"] if u["priority"] != "C"]
+        if active and active != ["B"]:
+            raise OutputIssue("brief_plan", "units")
+    if action == "lesson":
+        if data["unit"].get("priority") == "B" and len(result["private"]["criteria"]) != 1:
+            raise OutputIssue("brief_lesson", "private.criteria")
+        if result["public"]["exercise"][:160] in data["prior_tasks"]:
+            raise OutputIssue("repeated_exercise", "public.exercise")
+
+
 class Generation:
     def __init__(self, db, run, cmd, directory, preflight=None):
         self.db, self.run, self.cmd = db, run, cmd
         self.preflight = preflight
-        self.options = limits(run)
+        self.options = pricing.limits(run)
+        self.remote = run["provider"] == "deepseek"
+        self.directory = directory
         self.provider = (DeepSeekProvider(self.options["maxOutput"], self.options["timeout"], directory=directory)
-                         if run["provider"] == "deepseek" else FakeProvider())
+                         if self.remote else FakeProvider())
+        if self.remote:
+            self.provider.before_send = self.check_active
         self.seq = 0
 
-    def reserve(self, action, prompt, retry):
+    def check_active(self):
+        check_revision(self.db, self.run)
+        if self.preflight:
+            self.preflight()
+
+    def begin(self, action, version, retry):
         db, run, cmd = self.db, self.run, self.cmd
-        remote = run["provider"] == "deepseek"
-        if remote:
-            require(cmd.consent, "请先确认本次外发内容及费用。")
-        # Budget assuming at most one input token per UTF-8 byte plus framing.
-        size = sum(len(m["content"].encode()) for m in prompt) + 512
-        if remote:
-            require(self.options["prices"], "费率未知，只显示用量，已暂停新的计费请求。")
-        charge = estimate(self.options["prices"], size, self.options["maxOutput"]) if remote else 0
-        version = sha256(prompt[0]["content"].encode()).hexdigest()[:12]
+        if self.remote:
+            require(cmd.consent, "请先确认本课外发范围和按用量收费。")
         with db:
             db.execute("BEGIN IMMEDIATE")
-            check_revision(db, run)
-            if self.preflight:
-                self.preflight()
+            self.check_active()
             if not self.seq:
                 require(not db.execute("SELECT 1 FROM calls WHERE token=?", (str(cmd.token),)).fetchone(),
                         "该请求已处理，请刷新核对用量。")
+            now = time.time()
             require(not db.execute("""SELECT 1 FROM calls WHERE target=? AND revision=?
                 AND status='waiting' AND started>?""", (run["id"], run["revision"],
-                                                       time.time() - self.options["timeout"] - 10)).fetchone(),
+                                                       now - self.options["timeout"] - 10)).fetchone(),
                     "已有生成任务，请稍候。")
-            count, total, unknown = db.execute(
-                "SELECT COUNT(*),COALESCE(SUM(reserved),0),SUM(model!=?) FROM calls WHERE target=?",
-                (MODEL, run["id"])).fetchone()
-            if remote:
-                require(not unknown, "历史模型费率未知，已暂停新的计费请求。")
-                if cmd.action == "recheck" and action == "grade":
-                    require(count + 2 <= run["limit"], "复核至少需要两次请求。剩余次数不足，可在本机复核。")
-                require(count < run["limit"], "本课请求已达上限，仍可看提示、例解或暂停。")
-                require(total + charge <= run["budget"] * CENT, "本课剩余预算不足，已停止调用。")
+            if self.remote:
+                require(not db.execute("SELECT 1 FROM call_details WHERE retry_after>? LIMIT 1", (now,)).fetchone(),
+                        "DeepSeek 正在限流，请稍后重试。")
             self.seq += 1
-            db.execute("INSERT INTO calls VALUES (?,?,?,?,?,?,?,?,?,NULL,'waiting',NULL,NULL,?)",
+            db.execute("""INSERT INTO calls(token,seq,target,revision,action,model,prompt,retry,started,status)
+                          VALUES (?,?,?,?,?,?,?,?,?,'waiting')""",
                        (str(cmd.token), self.seq, run["id"], run["revision"], action,
-                        self.provider.model, version, retry, time.time(), charge))
+                        self.provider.model, version, retry, now))
 
-    def __call__(self, action, data, prompt=None):
+    def finish(self, status, ms, detail, tokens, delay):
+        key = (str(self.cmd.token), self.seq)
+        low, high = pricing.estimate(detail["prices"], tokens, detail["hits"])
+        with self.db:
+            if status == "unconfigured":
+                self.db.execute("DELETE FROM calls WHERE token=? AND seq=?", key)
+                return
+            update = self.db.execute("""UPDATE calls SET status=?,ms=?,input=?,output=?
+                                       WHERE token=? AND seq=?""",
+                                     (status, ms, *(tokens or (None, None)), *key))
+            if update.rowcount:  # The course may have been deleted during the request.
+                self.db.execute("INSERT INTO call_details VALUES (?,?,?,?,?,?)",
+                                (*key, low, high, time.time() + delay if delay else None,
+                                 json.dumps(detail, ensure_ascii=False)))
+
+    def __call__(self, action, data, prompt=None, *, validator=None):
+        if self.remote:
+            check_scope(self.run, data)
         prompt = prompt or messages(action, data)
+        version = sha256(prompt[0]["content"].encode()).hexdigest()[:12]
         for retry in range(2):
-            self.reserve(action, prompt, retry)
+            self.begin(action, version, retry)
             started = time.monotonic()
-            state, tokens = "failed", None
+            state, tokens, delay = "failed", None, 0
+            detail = dict(phase="transport", http=None, finish=None, length=None,
+                          sources=len(data.get("sources", [])), reason="", path="", message="",
+                          version=VERSION, commit=COMMIT, channel=CHANNEL, sent=None, hits=None,
+                          prices=pricing.rates(self.directory) if self.remote else None)
             try:
                 reply = self.provider.complete(action, prompt)
                 tokens = reply.tokens
+                finish = reply.finish if reply.finish in ("stop", "length", "content_filter",
+                                                           "tool_calls", "insufficient_system_resource") else "other"
+                detail.update(phase="parse", http=200 if self.remote else None, finish=finish,
+                              sent=self.remote, hits=reply.cache_hits,
+                              length=len(reply.content) if isinstance(reply.content, str) else None)
                 result = validate(action, data, reply.content, reply.finish)
-                # Check even the text of a blocked response before persisting it.
                 json.dumps(result, ensure_ascii=False).encode("utf-8")
                 if "blocked" in result:
-                    if not result["need"].strip():
-                        raise ValueError("missing explanation")
+                    if action == "lesson" and len(result["need"].strip()) > 300:
+                        raise OutputIssue("length", "need")
                     state = "blocked"
+                    reason = "missing_material" if result["blocked"] == "missing_source" else result["blocked"]
+                    detail.update(phase="validate", reason=reason, message=diagnostics.note(reason))
                     if action == "lesson":
-                        return dict(blocked=result["blocked"], need=result["need"].strip()[:300])
-                    raise Invalid("材料不足或有冲突。" + result["need"][:300])
-                if action == "plan" and data.get("route", {}).get("priority") == "B":
-                    active = [u["priority"] for u in result["units"] if u["priority"] != "C"]
-                    if active and active != ["B"]:
-                        raise ValueError("brief chapters require at most one brief check")
-                if action == "lesson":
-                    private, public = result["private"], result["public"]
-                    if self.run["provider"] == "deepseek":
-                        if len(public["explanation"]) > 300:
-                            raise ValueError("explanation too long")
-                        if data["unit"].get("priority") == "B" and len(private["criteria"]) != 1:
-                            raise ValueError("too many checks for a brief concept")
-                        if public["exercise"][:160] in data["prior_tasks"]:
-                            raise ValueError("repeated exercise")
-                    forbidden = [*private["hints"], private["trap"]]
-                    if any(h in public["exercise"] + public["explanation"] for h in forbidden):
-                        raise ValueError("hint copied")
+                        return dict(blocked=result["blocked"], need=result["need"].strip())
+                    raise Invalid(detail["message"] + "。")
+                if self.remote:
+                    check_depth(action, data, result)
+                if validator:
+                    validator(result)
+                detail.update(phase="validated")
                 state = "ok"
                 return result
             except TransportError as exc:
-                state = exc.category
+                state, delay = exc.category, exc.delay
+                tokens = exc.tokens
+                message = diagnostics.note(state) + ("，请求尚未发出" if not exc.sent else "")
+                detail.update(reason=state, message=message, http=exc.http,
+                              sent=exc.sent, hits=exc.cache_hits)
                 raise
-            except (ValidationError, ValueError, RecursionError, TypeError):
+            except (ValidationError, ValueError, RecursionError, TypeError) as exc:
                 state = "invalid"
-                if retry:
-                    raise Invalid("两次生成均未通过完整性或引用检查，已保留原进度。") from None
+                reason, path = diagnostics.classify(exc)
+                phase = "parse" if path in ("content", "finish_reason") or reason == "duplicate_key" else "validate"
+                message = diagnostics.note(reason, path)
+                detail.update(phase=phase, reason=reason, path=path, message=message)
+                if retry or reason == "unfinished":
+                    prefix = "两次生成后仍未通过检查。" if retry else ""
+                    if action == "lesson" and not self.run.get("steps"):
+                        prefix = "本节已备好，第一道题还没生成成功。" + prefix
+                    raise Invalid(f"{prefix}{message}。已保留原进度，可重试这一步。") from None
+                # Retain only the already-authorized input. Never echo the failed
+                # response, exception, raw property names or invented identifiers.
+                instruction = "\n仅修正本轮。上次未通过检查，原因是" + message + "。请按上述结构重新生成。"
+                prompt = [prompt[0] | {"content": prompt[0]["content"] + instruction}, *prompt[1:]]
             finally:
-                ms = round((time.monotonic() - started) * 1000)
-                amount = estimate(self.options["prices"], *tokens) if tokens else None
-                with self.db:
-                    key = (str(self.cmd.token), self.seq)
-                    if state == "unconfigured":
-                        # No connection was attempted. Leave both the count and budget intact.
-                        self.db.execute("DELETE FROM calls WHERE token=? AND seq=?", key)
-                    else:
-                        self.db.execute("""UPDATE calls SET status=?,ms=?,input=?,output=?,
-                            reserved=COALESCE(?,reserved) WHERE token=? AND seq=?""",
-                            (state, ms, *(tokens or (None, None)), amount, *key))
+                self.finish(state, round((time.monotonic() - started) * 1000), detail, tokens, delay)

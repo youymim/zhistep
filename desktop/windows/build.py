@@ -1,9 +1,11 @@
 """Cross-build the x64 Windows app with dotnet 8, ImageMagick 7 and NSIS 3."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -14,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BUILD = ROOT / "build" / "windows"
 OUT = ROOT / "dist"
-NAME = "ZhiStep-0.12.0-Windows-x64"
+SOURCE = runpy.run_path(str(ROOT / "classroom/version.py"))
 APP = BUILD / "ZhiStep"
 PY = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 NUGET = "https://api.nuget.org/v3-flatcontainer"
@@ -64,6 +66,29 @@ def windows_wheels(wheels, runtime):
             archive.extractall(runtime / "packages")
 
 
+def copy_sources(backend):
+    extensions = {"classroom": {".py"}, "classroom/static": {".js", ".html", ".css", ".svg"},
+                  "prompts": {".txt", ".json"}, "schemas": {".json"}, "examples": {".json"}}
+    paths = ["contracts.py", "appeals.py", "schemas", "examples", "classroom", "prompts"]
+    command = ["git", "-c", "core.quotepath=false", "ls-files", "-z"]
+    if not args.commit:
+        command += ["--cached", "--others", "--exclude-standard"]
+    entries = subprocess.check_output([*command, "--", *paths], cwd=ROOT).decode("utf-8").split("\0")
+    for name in filter(None, entries):
+        path = ROOT / name
+        if path.is_symlink() or not path.resolve().is_relative_to(ROOT):
+            raise ValueError("External file in build inputs")
+        group = path.parent.relative_to(ROOT).as_posix()
+        if name not in paths[:2] and path.suffix not in extensions.get(group, set()):
+            raise ValueError("Unexpected runtime file: " + name)
+        content = path.read_bytes()
+        if re.search(rb"(?i)\bsk-[A-Za-z0-9_-]{24,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|SQLite format 3", content):
+            raise ValueError("Sensitive content in runtime inputs")
+        dest = backend / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, dest)
+
+
 def payload(cache, wheels, web):
     runtime = APP / "runtime"
     runtime.mkdir(parents=True)
@@ -72,12 +97,11 @@ def payload(cache, wheels, web):
     (runtime / "python312._pth").write_text("python312.zip\n.\npackages\napp\n", encoding="ascii")
     windows_wheels(wheels, runtime)
     backend = runtime / "app"
-    for folder in ["schemas", "examples", "classroom", "prompts"]:
-        shutil.copytree(ROOT / folder, backend / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    shutil.copy2(ROOT / "contracts.py", backend)
-    shutil.copy2(ROOT / "appeals.py", backend)
+    copy_sources(backend)
+    stamp = dict(version=VERSION, commit=COMMIT)
+    (backend / "classroom/_build.json").write_text(json.dumps(stamp), encoding="utf-8")
     # The virtual web origin exposes only static UI files, never app data or Python code.
-    shutil.copytree(ROOT / "classroom/static", APP / "ui/static")
+    shutil.copytree(backend / "classroom/static", APP / "ui/static")
     page = (APP / "ui/static/index.html").read_text(encoding="utf-8")
     csp = "default-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
     page = page.replace("<head>", f'<head>\n    <meta http-equiv="Content-Security-Policy" content="{csp}">')
@@ -90,6 +114,11 @@ def payload(cache, wheels, web):
 
 
 def compile_app(cache, web):
+    for name in ("ZhiStep.cs", "app.manifest"):
+        src = (HERE / name).read_text(encoding="utf-8")
+        if "@VERSION@" not in src:
+            raise ValueError("Missing version marker")
+        (BUILD / name).write_text(src.replace("@VERSION@", VERSION).replace("@COMMIT@", COMMIT), encoding="utf-8")
     refs = nuget(cache, "microsoft.netframework.referenceassemblies.net48", "1.0.3",
                   "8a7e348538e7eb91351696911689f49e3d4f63f8bab517432bbe159b8b1104a2") / "build/.NETFramework/v4.8"
     csc = nuget(cache, "microsoft.net.compilers.toolset", "4.12.0",
@@ -106,8 +135,8 @@ def compile_app(cache, web):
     assemblies.extend(web / "lib/net462" / f"Microsoft.Web.WebView2.{name}.dll" for name in ("Core","WinForms"))
     subprocess.run(["dotnet", str(csc), "-target:winexe", "-platform:x64", "-optimize+", "-noconfig",
                     "-nostdlib+", "-deterministic", "-codepage:65001", *[f"-r:{a}" for a in assemblies],
-                    f"-win32icon:{icon}", f"-win32manifest:{HERE / 'app.manifest'}",
-                    f"-out:{APP / 'ZhiStep.exe'}", str(HERE / "ZhiStep.cs")], check=True)
+                    f"-win32icon:{icon}", f"-win32manifest:{BUILD / 'app.manifest'}",
+                    f"-out:{APP / 'ZhiStep.exe'}", str(BUILD / "ZhiStep.cs")], check=True)
     return icon
 
 
@@ -125,20 +154,45 @@ def package(icon):
     remove.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
     output = OUT / (NAME + "-Setup.exe")
     flag = "/" if os.name == "nt" else "-"
-    subprocess.run(["makensis", flag+"V2", flag+"INPUTCHARSET", "UTF8", flag+f"DAPPICON={icon}",
+    subprocess.run(["makensis", flag+"V2", flag+"INPUTCHARSET", "UTF8", flag+f"DVERSION={VERSION}",
+                    flag+f"DAPPICON={icon}",
                     flag+f"DPAYLOAD={APP}", flag+f"DREMOVE_FILES={remove}", flag+f"DOUTPUT={output}",
                     str(HERE / "setup.nsi")], check=True)
-    print(output.name, output.stat().st_size, sha(output))
+    packages = [output, OUT / (NAME + "-Portable.zip")]
+    with (OUT / "SHA256SUMS.txt").open("w", encoding="ascii", newline="\n") as sums:
+        for item in packages:
+            digest = sha(item)
+            print(item.name, item.stat().st_size, digest)
+            sums.write(f"{digest}  {item.name}\n")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cache", type=Path, default=ROOT / "build/downloads")
     parser.add_argument("--wheels", type=Path, default=ROOT / "build/wheels")
+    parser.add_argument("--version", default=SOURCE["BASE_VERSION"])
+    parser.add_argument("--commit", help="Release mode requires a clean checkout of this full SHA")
     args = parser.parse_args()
+    VERSION, COMMIT = args.version, SOURCE["COMMIT"]
+    if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", VERSION):
+        parser.error("Invalid version")
+    if tuple(map(int, VERSION.split("."))) < tuple(map(int, SOURCE["BASE_VERSION"].split("."))):
+        parser.error("Cannot build below the source baseline")
+    if args.commit:
+        if args.commit != COMMIT or not re.fullmatch("[0-9a-f]{40}", COMMIT):
+            parser.error("Release checkout does not match the requested SHA")
+        if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+            parser.error("Release checkout is dirty")
+        if OUT.exists() and any(OUT.iterdir()):
+            parser.error("Release output directory must be empty")
+    elif subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+        COMMIT += "-dev"
+    NAME = f"ZhiStep-{VERSION}-Windows-x64"
     for folder in (args.cache, args.wheels, OUT):
         folder.mkdir(exist_ok=True, parents=True)
     if APP.exists():
+        if APP.resolve() != APP or APP.parent.resolve() != ROOT / "build/windows":
+            raise RuntimeError("Unsafe output path")
         shutil.rmtree(APP)
     sdk = nuget(args.cache, "microsoft.web.webview2", "1.0.3650.58",
                 "911a472128c82ac8baa0c486c23342cc9dd6e7dc50d754e676726642ca065c60")

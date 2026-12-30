@@ -39,8 +39,7 @@ class Script:
 
     def request(self, payload=None):
         assert payload and payload["response_format"]["type"] == "json_object"
-        assert payload["max_tokens"] == (980 if len(self.actions) >= 4 and
-                                         self.actions[:4] == ["plan","lesson","grade","grade"] else 1200)
+        assert payload["max_tokens"] == providers.MAX_OUTPUT
         system, user = payload["messages"]
         action = system["content"].split("动作 ")[1].split("。")[0]
         data = json.loads(user["content"])
@@ -76,6 +75,10 @@ class Script:
                                        hints=["找出操作前的状态。", "逐字对照条件中的限制词。"],
                                        criteria=[dict(id="R1", requirement="判断", accept="同义判断"),
                                                  dict(id="R2", requirement="理由", accept="等价解释")]))
+        elif action == "turn":
+            result = dict(action="answer", reply="", source_ids=["P2"])
+        elif action == "review":
+            result = dict(decision="pending", reason="题意有歧义。", source_ids=["P2"], repair="请核对时刻。")
         elif action == "grade":
             if queue:
                 if data["answer"] == "乙，乙比丙先到":
@@ -126,56 +129,47 @@ def exercise(browser, script, material):
     page.locator('[data-do="library"]').click()
     page.locator("#material").fill("# 不可发送\n" + material + "\n\n不可发送的尾段")
     press(page, "保存并预览")
+    page.get_by_text("自选范围与离线练习").click()
     page.locator("#first").fill("2")
     page.locator("#last").fill("2")
-    press(page, "用选段上课")
-    page.locator("#budget").fill("1")
-    page.get_by_text("输出、超时与提醒",exact=True).click()
-    page.locator("#warnAt").fill("1")
-    page.locator("#maxOutput").fill("1200")
-    page.locator("#timeout").fill("10")
-    press(page, "创建 DeepSeek 课堂")
-    expect(page.get_by_text("准备一节短课", exact=True)).to_be_visible()
-    page.once("dialog", lambda d: d.dismiss())
-    press(page, "生成小节计划")
+    press(page, "开始上课")
+    press(page, "取消")
     assert not script.actions
-    page.on("dialog", lambda d: d.accept())
     start = monotonic()
-    press(page, "生成小节计划")
-    page.locator('[data-do="teach"]').first.click()
+    press(page, "开始上课")
+    press(page, "确认发送并上课")
     draft = page.locator("#draft")
     expect(draft).to_be_visible()
     print(f"Scripted plan + lesson {monotonic() - start:.2f}s")
     assert script.actions == ["plan", "lesson"]
-    expect(page.locator(".meter")).to_contain_text("预算提醒")
-    expect(page.locator(".meter")).to_contain_text("超时 10 秒")
+    expect(page.locator(".corner")).to_contain_text("本次约")
     fit(page)
     if material == FIFO:
         draft.fill("中间那个吧")
-        press(page, "提交回答")
-        expect(page.get_by_text("需要澄清", exact=True)).to_be_visible()
-        press(page, "补充作答")
+        press(page, "发送")
+        expect(page.locator("#thread")).to_contain_text("你指的是原顺序中的哪一个请求")
         draft.fill("蓝色，排在它前面的青已被取走")
         press(page, "暂停")
-        press(page, "继续学习")
+        press(page, "继续上课")
         expect(draft).to_have_value("蓝色，排在它前面的青已被取走")
-        press(page, "提交回答")
-        expect(page.get_by_text("订正完成", exact=True)).to_be_visible()
-        assert script.actions == ["plan", "lesson", "grade", "grade"]
+        press(page, "发送")
+        expect(page.locator("main")).to_contain_text("本课小结")
+        assert "订正完成" in server.classroom(server.home()["runs"][0]["id"])["evidence"][0]["tags"]
+        assert script.actions == ["plan", "lesson", "turn", "grade", "turn", "grade"]
     else:
         draft.fill("缺少写入时间")
-        press(page, "提交回答")
-        expect(page.locator("#objection")).to_be_visible()
+        press(page, "发送")
+        expect(page.locator("#thread")).to_contain_text("题意有歧义")
         page.reload()
-        expect(page.get_by_text("题目待核实", exact=True)).to_be_visible()
-        press(page, "本地人工复核")
-        press(page, "核实撤销")
-        press(page, "下一题")
+        expect(page.locator("#thread")).to_contain_text("原判已冻结")
+        press(page, "人工核对")
+        press(page, "撤销坏题")
+        expect(page.locator(".question").last).to_contain_text("恰好")
         draft.fill("未命中，等于就已经失效")
-        press(page, "提交回答")
-        expect(page.get_by_text("本次独立完成 · 首次独立", exact=True)).to_be_visible()
-        assert script.actions == ["plan", "lesson", "grade", "lesson", "grade"]
-    press(page, "查看小结")
+        press(page, "发送")
+        expect(page.locator("main")).to_contain_text("本课小结")
+        assert "本次独立完成" in server.classroom(server.home()["runs"][0]["id"])["evidence"][-1]["tags"]
+        assert script.actions == ["plan","lesson","turn","grade","grade","review","lesson","turn","grade"]
     expect(page.get_by_text("本课小结")).to_be_visible()
     if material == FIFO:
         # Advance local dates in the disposable service only, never change the OS clock.
@@ -183,34 +177,33 @@ def exercise(browser, script, material):
             TestDate.day = date.today() + timedelta(days=1)
             press(page, "返回首页")
             expect(page.locator(".daily")).to_contain_text("复测")
+            page.get_by_text("今日建议与复习").click()
             press(page, "推迟到明天")
             expect(page.locator('[data-do="deferReview"]')).to_have_count(0)
             TestDate.day += timedelta(days=1)
             page.reload()
             expect(page.locator(".daily")).to_contain_text("复测")
+            page.get_by_text("今日建议与复习").click()
             press(page, "继续学习")
-            page.locator("#reviewBudget").fill("10")
-            page.get_by_text("输出、超时与提醒",exact=True).click()
-            page.locator("#maxOutput").fill("980")
-            press(page, "创建复测课堂")
+            press(page, "授权上课")
             expect(page.locator('[data-do="sources"]')).to_have_count(0)
             expect(page.locator(".unit")).to_have_count(0)
-            press(page, "开始变式复测")
+            press(page, "确认发送并上课")
             expect(page.locator(".question").first).to_contain_text("甲乙")
             assert "青、蓝、橙" not in page.content()
             expect(page.locator('[data-do="hint"]')).to_have_count(0)
             draft.fill("乙，乙比丙先到")
             press(page, "暂停")
-            press(page, "继续学习")
+            press(page, "继续上课")
             expect(draft).to_have_value("乙，乙比丙先到")
-            press(page, "提交回答")
-            expect(page.locator("main")).to_contain_text("延后复测通过")
-            press(page, "查看小结")
+            press(page, "发送")
+            expect(page.locator("main")).to_contain_text("本课小结")
+            assert "延后复测通过" in server.classroom(server.home()["runs"][0]["id"])["evidence"][0]["tags"]
             press(page, "查看学习计划")
             press(page, "课程重点")
             expected = (TestDate.day + timedelta(days=7)).isoformat()
             expect(page.locator(".topic").filter(has_text="找出等待最久的请求")).to_contain_text(expected)
-            assert script.actions == ["plan", "lesson", "grade", "grade", "lesson", "grade"]
+            assert script.actions == ["plan", "lesson", "turn", "grade", "turn", "grade", "lesson", "turn", "grade"]
             fit(page)
             print("PASS simulated dates: due, defer, scoped review, pause/resume, seven-day interval")
     assert not errors, errors
@@ -237,6 +230,8 @@ def blocked_lesson(browser):
             result = dict(units=[dict(goal=title,requires=[],task="写一个整数",source_ids=[src],
                                       priority="A",reason="练习基本数量关系。")
                                  for title,src in [("所需印章","P1"),("算出余额","P3")]])
+        elif action == "turn":
+            result = dict(action="answer", reply="", source_ids=ids)
         elif action == "lesson" and ids == ["P1"]:
             result = dict(blocked="missing_source",need="缺少兑换条件 <img src=x>")
         elif action == "lesson":
@@ -260,11 +255,8 @@ def blocked_lesson(browser):
         page.locator('[data-do="library"]').click()
         page.locator("#material").fill("本店可兑换书签。\n\n兑换一张需要五枚印章。\n\n余额为五元，增加一元。")
         press(page,"保存并预览")
-        press(page,"用选段上课")
-        page.locator("#budget").fill("20")
-        press(page,"创建 DeepSeek 课堂")
-        press(page,"生成小节计划")
-        page.locator('[data-do="teach"]').first.click()
+        press(page,"开始上课")
+        press(page,"确认发送并上课")
         expect(page.locator("main")).to_contain_text("缺少兑换条件")
         expect(page.locator("main img")).to_have_count(0)
         expect(page.locator("#draft")).to_have_count(0)
@@ -272,32 +264,32 @@ def blocked_lesson(browser):
         page.reload()
         press(page,"暂存并继续")
         expect(page.locator("main")).to_contain_text("算出余额")
-        assert len(sent) == 2
-        press(page,"开始下一目标")
+        expect(page.locator("#draft")).to_be_visible()
+        assert len(sent) == 3
         page.locator("#draft").fill("5")
-        press(page,"提交回答")
-        press(page,"查看小结")
+        press(page,"发送")
         expect(page.locator("main")).to_contain_text("资料待补")
         press(page,"查看学习计划")
         press(page,"课程重点")
         topic = page.locator(".topic").filter(has_text="所需印章")
         topic.locator("summary").click()
         press(page,"补充资料")
-        page.locator("#reviewBudget").fill("10")
-        press(page,"打开待补目标")
+        press(page,"授权上课")
+        press(page,"确认发送并上课")
         press(page,"重新选段")
         page.locator("#supportLast").fill("2")
         expect(page.locator("#supportPreview")).to_contain_text("五枚印章")
         press(page,"保存本题选段")
-        expect(page.locator("main")).to_contain_text("已更新本目标选段")
-        assert len(sent) == 4
+        press(page,"授权上课")
+        press(page,"确认发送并上课")
+        assert len(sent) == 5
         press(page,"重新备课")
         page.locator("#draft").fill("5")
-        press(page,"提交回答")
-        press(page,"查看小结")
-        expect(page.locator("main")).to_contain_text("本次独立完成")
+        press(page,"发送")
+        expect(page.locator("main")).to_contain_text("本课小结")
+        assert "本次独立完成" in server.classroom(server.home()["runs"][0]["id"])["evidence"][0]["tags"]
         assert sent == [("plan",["P1","P2","P3"]),("lesson",["P1"]),("lesson",["P3"]),
-                        ("grade",["P3"]),("lesson",["P1","P2"]),("grade",["P1","P2"])]
+                        ("turn",["P3"]),("grade",["P3"]),("lesson",["P1","P2"]),("turn",["P1","P2"]),("grade",["P1","P2"])]
         assert not errors,errors
     page.close()
     print("PASS blocked lesson, park, continue, select local support and resume with scoped consent")

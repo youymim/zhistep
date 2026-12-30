@@ -2,35 +2,8 @@ import { $, button, modal, escape, icon } from "./ui.js";
 import { pageLabel } from "./documents.js";
 import { routeNote } from "./roadmap.js";
 
-function rateText(prices) {
-  return prices ? `本机估算费率 · 每百万输入 ${escape(prices.input)} 美元，输出 ${escape(prices.output)} 美元`
-    : "费率未知，仅显示用量。请核对数据目录中的 rates.json。";
-}
-
-export function budgetForm(prices, budgetId="budget") {
-  return `<p>${rateText(prices)}。实际费用以供应商账单为准。</p>
-    <div class="actions"><label>预算（美分）<input type="number" id="${budgetId}" min="1" max="100" value="10" required></label>
-      <label>请求上限<input type="number" id="limit" min="1" max="20" value="10" required></label></div>
-    <details class="saved"><summary>输出、超时与提醒</summary>
-      <label>每次最多输出（tokens）<input id="maxOutput" type="number" min="256" max="4096" value="1800" required></label>
-      <label>网络超时（秒）<input id="timeout" type="number" min="5" max="60" value="25" required></label>
-      <label>已用及预留达到预算的百分之几时提醒<input id="warnAt" type="number" min="1" max="100" value="80" required></label>
-      <small>过小的输出上限可能导致截断。重试与复核都会计入本课用量。</small></details>`;
-}
-
-export function limits(budgetId="budget") {
-  const fields = {};
-  for (const id of [budgetId,"limit","maxOutput","timeout","warnAt"]) {
-    const field = $("#" + id);
-    if (!field.checkValidity()) {
-      for (let p = field.parentElement; p; p = p.parentElement)
-        if (p.tagName === "DETAILS") p.open = true;
-      field.reportValidity();
-      return null;
-    }
-    fields[id === budgetId ? "budget" : id] = field.valueAsNumber;
-  }
-  return fields;
+function rateText(p) {
+  return p?.idle ? `每百万 tokens 人民币估价（闲时／忙时），缓存命中 ${p.idle.hit}／${p.peak.hit}，其余输入 ${p.idle.input}／${p.peak.input}，输出 ${p.idle.output}／${p.peak.output}。DeepSeek 公开价，核对于 ${p.checked}` : "缺少可核实的当前单价，仅显示用量";
 }
 
 export function settings({ configured, prices, model }, message = "", after = "") {
@@ -51,7 +24,7 @@ export function settings({ configured, prices, model }, message = "", after = ""
     ${button("connectModel", configured ? "测试并更换密钥" : "测试并接入", "primary", "shield")}`;
   modal("接入 DeepSeek", `<p>${escape(model.name)} · ${state}</p>
     <div id="modelResult" role="status">${escape(message)}</div>
-    ${configured && (after || location.hash.startsWith("#source/")) && prices ? button(after || "autoStudy", after === "mapStart" ? "继续规划" : "继续上课", "primary", "arrow") : ""}
+    ${configured && (after || location.hash.startsWith("#source/")) ? button(after || "autoStudy", after === "mapStart" ? "继续规划" : "继续上课", "primary", "arrow") : ""}
     ${configured && !after && ["", "#home"].includes(location.hash) ? button("chooseFile", "去导入资料", "primary", "file") : ""}
     ${configured ? `<details class="saved"><summary>更换密钥</summary>${form}</details>` : form}
     <div class="actions">
@@ -60,28 +33,24 @@ export function settings({ configured, prices, model }, message = "", after = ""
     </div>
     ${model.environment && ["session", "off"].includes(model.mode) ?
       "<p>本机还设置了环境变量，重启后会恢复使用。</p>" : ""}
-    <p>资料课联网授课和批改可能收费，发送前会请你确认。${rateText(prices)}。实际费用以供应商账单为准。</p>`);
+    ${(configured && !after && location.hash.startsWith("#run/")) ? "<p>回到课堂继续，或仅重试未完成的步骤。</p>" : ""}
+    <p>资料课联网授课和批改可能收费，首次上课会确认发送范围。${rateText(prices)}。实际费用以供应商账单为准。</p>`);
   const field = $("#apiKey");
   field.dataset.after = after;
   $("dialog").addEventListener("close", () => { field.value = ""; }, {once: true});
 }
 
-export function guidedPreview({ guide, name, sources, route }, prices) {
-  const { first, last, more } = guide;
-  modal("开始一节短课", `<strong>${escape(name)} · 第 ${first}–${last} 段</strong>
+export function guidedPreview({ guide, name, sources, route, scope }, prices) {
+  const first = scope?.first ?? guide?.first, end = scope?.end ?? guide?.end;
+  const range = scope?.selected?.map(n => "P"+n).join("、") || `第 ${first}–${end} 段`;
+  modal("允许 DeepSeek 用这份资料上课？", `<p><b>${escape(name)}</b> · ${escape(range)}</p>
+    <p>每次只发送本课所需的片段、标题和页序，以及相关目标、近期对话、偏好、作答与判定依据，用于讲解、出题、批改、答疑和复核。不会发送原文件。全文分析单独确认。${scope ? "恢复授权也包含此前在这个范围内的课堂记录。" : ""}</p>
+    <p>使用 deepseek-flash，按实际用量收费。可随时暂停，或在课堂「更多」撤回授权。已经发送的请求可能计费。</p>
     ${routeNote(route)}
-    <p>DeepSeek 会标出本节重点和理由，先讲一个例子，再让你试一道题。纯背景内容可跳过。${more ? "学完可以接着学下一节。" : ""}</p>
-    <details class="saved"><summary>本次发送的原文和标注</summary>
-    ${sources.map(s => `<p><b>${escape(s.id)} · v${s.version}${pageLabel(s)}</b></p><div class="quoted">${escape(s.text)}</div>`).join("")}</details>
-    <p>只发送以上选段和教学要求${route ? "（含求职目标、重点等级、验收任务和节奏）" : ""}，用于划重点和出首题。通常 2 次请求，含重试最多 4 次，可能收费。后续作答单独确认。</p>
-    <details class="saved"><summary id="limitLabel">本节上限 · 10 美分 / 10 次请求</summary>
-      ${budgetForm(prices)}</details>
-    <div class="actions">${button("startSection","确认发送并上课","primary","arrow")}${button("close","取消","outline")}</div>`);
-  $("#limit").min = 2;
-  const update = () => {
-    $("#limitLabel").textContent = "本节上限 · " + $("#budget").value + " 美分 / " + $("#limit").value + " 次请求";
-  };
-  $("#budget").oninput = $("#limit").oninput = update;
+    <details class="saved"><summary>查看当前选段和计价依据</summary>
+    ${(sources || []).map(s => `<p class="quoted">${escape(s.id)}${pageLabel(s)}　${escape(s.text)}</p>`).join("")}
+    <small>${rateText(prices)}。最终以供应商账单为准。</small></details>
+    <div class="actions">${button(scope ? "grant" : "startSection","确认发送并上课","primary","arrow")}${button("close","取消")}</div>`);
 }
 
 export function priorityLine(u) {
@@ -103,24 +72,35 @@ export function setup(source, configured, prices) {
     <p>每段一份 Python 整数更新代码或一条印章兑换规则。按原文顺序取前 3 个可识别段落。按题目核对数量，记为模拟练习。</p>
     ${button("offline", "离线备课", "primary", "book")}
     <h3>DeepSeek 课堂</h3>
-    ${configured ? `<p>可针对其他材料生成题目并核对自由回答。联网可能收费，每次发送前确认。</p>
-      ${budgetForm(prices)}
-      ${prices ? button("deepseek", "创建 DeepSeek 课堂", "outline") : ""}` : button("settings", "查看模型设置", "outline")}`);
+    ${configured ? button("autoStudy", "开始上课", "outline") : button("settings", "查看模型设置", "outline")}`);
+}
+
+function amount(row) {
+  if (!row || !row.count) return "尚未调用";
+  if (row.unknown) return "用量待核对";
+  if (row.input == null || row.output == null) return "未发出";
+  if (row.cost == null) return `${row.input + row.output} tokens`;
+  const fmt = n => n > 0 && n < 0.0001 ? "<0.0001" : Number(n.toFixed(4));
+  return `约 ¥${fmt(row.lowCost ?? row.cost)}${row.cost !== row.lowCost ? "–"+fmt(row.cost) : ""}`;
+}
+
+export function corner(r) {
+  return `<div class="corner">${button("meter", "本次"+amount(r.usage.current))}</div>`;
 }
 
 export function usage(r) {
+  if (r.provider !== "deepseek") return "";
   const u = r.usage;
-  if (!u) return "";
-  const remote = r.provider === "deepseek";
-  const heading = remote
-    ? `DeepSeek · ${u.calls.length}/${u.limit} 次 · ` + (u.reserved == null ? "费率未知，仅显示用量" :
-      `预估及预留 ${u.reserved.toFixed(3)}/${u.budget} 美分`)
-    : "离线规则练习 · 不调用外部模型";
-  const warning = u.warning ? `<p role="status">预算提醒 · 已用及预留达到 ${u.warnAt}% 提醒线，继续前请核对用量。</p>` : "";
-  return `${warning}<details class="saved"><summary>${heading}</summary>
-    ${remote ? `<p>${rateText(u.prices)}。每次输出上限 ${u.maxOutput} tokens · 超时 ${u.timeout} 秒。含失败及重试，用量不明时保留预算。</p>` : ""}
-    ${u.calls.map(c => `<p>${escape(c.action)} · ${escape(c.model)} · ${c.ms ?? "…"} ms · ${escape(c.status)}
-    ${c.retry ? " · 重试" : ""}${remote ? ` · 输入/输出 ${c.input ?? "?"}/${c.output ?? "?"} tokens` : ""}${c.cost == null ? "" : ` · ${c.input == null ? "预留" : "估算"} ${c.cost.toFixed(5)} 美分`} · ${escape(c.prompt)}</p>`).join("")}</details>`;
+  return `<details class="saved"><summary>用量与诊断</summary>${meter(u)}</details>`;
+}
+
+export function meter(u) {
+  return `${[["本次",u.current],["今日",u.today],["累计",u.total]].map(([label,row]) =>
+    `<p><strong>${label} ${escape(amount(row))}</strong><br>输入 ${row.input ?? "待核对"} · 输出 ${row.output ?? "待核对"} tokens<br>${row.count} 次请求，失败 ${row.failed} 次，待核对 ${row.unknown} 次</p>`).join("")}
+    <small>${rateText(u.prices)}。已发送但结果未知的请求可能产生费用，最终以供应商账单为准。</small>
+    <details class="saved"><summary>请求明细 · 超时 ${u.timeout} 秒</summary>
+    ${u.calls.map(c => `<p>${escape(c.action)} · 第 ${c.retry+1} 次 · ${escape(c.status)} · ${c.ms ?? "…"} ms<br>${escape(c.path || "")} ${escape(c.message || "")} · 输入 ${c.input ?? "待核对"} / 输出 ${c.output ?? "待核对"}</p>`).join("")}</details>
+    ${button("diagnostics","复制脱敏诊断","outline","file")}`;
 }
 
 export function planning(r) {
@@ -169,34 +149,14 @@ export function reviewPack(r) {
     原答: answer.text,
     作答情况: [answer.simulated ? "模拟" : "本人作答", answer.assisted ? "受助" : "未记录帮助", ...record.tags].join(" · "),
     原判: answer.verdict + " · " + answer.feedback,
-    ...Object.fromEntries(r.sources.map(s => ["片段 " + s.id, s.text])),
+    教学协议: r.protocol || "offline",
+    本轮判断依据: JSON.stringify(answer.checks),
+    近期对话: record.events.filter(e => ["插话","老师","概念答疑","追问"].includes(e.kind)).slice(-8).map(e => e.kind+" · "+e.text).join("\n"),
+    错误分类: r.usage?.calls.filter(c => c.reason).map(c => c.reason).join("、") || "无",
   };
   modal("本题复核包", `<p>仅在本机处理。请勾选要保留的项目，手动遮盖姓名、敏感代码和无权分享的内容。修改不影响原记录。</p>
     ${Object.entries(fields).map(([key, value]) => `<div class="saved pack"><label>
       <input type="checkbox" value="${escape(key)}"> ${escape(key)}</label>
-      <textarea rows="2" aria-label="编辑${escape(key)}">${escape(value)}</textarea></div>`).join("")}
+      <textarea rows="2" aria-label="编辑${escape(key)}">${escape(String(value).replace(/(?:sk-|Bearer\s+)[\w.-]+|(?:[A-Z]:[\\/]|\/(?:Users|home)\/)\S+/gi,"[已遮盖]"))}</textarea></div>`).join("")}
     ${button("packPreview", "预览选中内容", "primary")}`);
-}
-
-export function confirmSend(r, cmd) {
-  if (r?.provider !== "deepseek") return true;
-  // The section preview authorizes exactly the plan and first lesson in startSection.
-  if (cmd.consent && r.guide && ["plan", "beginGuided"].includes(cmd.action)) return true;
-  const detail = {
-    plan: r.route ? "选段正文和段号" : "选段正文、段号和默认学习目标（优先计算机求职应用）",
-    beginGuided: "本节的第一个目标和对应选段",
-    teach: "目标、问题和相关选段。复测还会附上该目标上次的题干摘要" +
-      (r.reviewReady && r.route?.pace === "support" ? "及需要补练的评分要求，不含原答" : ""),
-    loadUnit: "当前目标、选段 " + (r.sources || []).map(s=>s.id).join("、") + "、已见题干摘要和上一题完成情况",
-    next: r.number < r.total && "下一个目标、相关选段、已见题干摘要和上一题完成情况，不含原答",
-    submit: !["不会", "没听懂", "我不会", "不知道", "不懂", "我不知道"].includes((cmd.text || "").trim()) &&
-      "本次回答、相关选段、题目与评分标准",
-    question: "追问、公开题面和相关选段",
-    recheck: "相关选段、原题与原答盲评，再附原判和已保存异议复核（两次调用）",
-  }[cmd.action];
-  if (!detail) return true;
-  const context = r.route && ["plan","teach","beginGuided","loadUnit","next"].includes(cmd.action)
-    ? `另附目标「${r.route.goal}」、章节等级、验收任务和教学节奏。` : "";
-  cmd.consent = confirm(`发送至 DeepSeek？\n${detail}。${context}${r.reviewReady ? "复测沿用原选段和页码等标注。" : r.sources?.some(s => s.page) ? "选段含文件页序、标题和印刷页码等标注。不会发送 PDF 文件。" : ""}\n${r.usage.warning ? "预算提醒线已达到。" : ""}每个动作生成异常最多重试一次，每次最多输出 ${r.usage.maxOutput} tokens。本课上限 ${r.usage.limit} 次、预算 ${r.usage.budget} 美分。取消不会发送。`);
-  return cmd.consent;
 }

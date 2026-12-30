@@ -1,24 +1,30 @@
-# 知阶桌面版 0.12.0 · Windows x64
+# 知阶桌面版 · Windows x64
+
+<!-- zhistep-downloads -->
+此处只展示通过匿名下载验证的公开附件。0.12.0 仅用于升级兼容性测试。
+<!-- /zhistep-downloads -->
 
 这是本机单用户课堂的独立桌面窗口。安装包自带 CPython 和依赖，学习时无需运行命令、打开浏览器或启动网页服务。桌面版与网页端共用课堂界面和教学规则，默认离线，资料课可[配置 DeepSeek](环境与授权.md)。
 
 ## 安装或免安装
 
-- 安装版。运行 ZhiStep-0.12.0-Windows-x64-Setup.exe。安装到当前用户的应用目录，创建桌面和开始菜单快捷方式。以后双击「知阶」。关闭主窗口会请求保存答题草稿并停止课堂进程。若出现保存警告，选择暂不退出可返回检查。
-- 免安装版。把 ZhiStep-0.12.0-Windows-x64-Portable.zip 完整解压到固定文件夹，打开 ZhiStep.exe。请保留同目录的 DLL、ui、runtime。安装版和免安装版共用同一份学习数据。
+- 安装版。运行以 `-Windows-x64-Setup.exe` 结尾的文件。安装到当前用户的应用目录，创建桌面和开始菜单快捷方式。以后双击「知阶」。关闭主窗口会请求保存答题草稿并停止课堂进程。若出现保存警告，选择暂不退出可返回检查。
+- 免安装版。把以 `-Windows-x64-Portable.zip` 结尾的文件完整解压到固定文件夹，打开 ZhiStep.exe。请保留同目录的 DLL、ui、runtime。安装版和免安装版共用同一份学习数据。
 - 环境。面向 64 位 Windows 10/11，依赖 .NET Framework 4.8 或以上和 [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download)。Windows 11 通常已带 WebView2。缺少运行时请按提示从微软安装。
-- 这一版没有代码签名，Windows 可能显示发布者未知。仅使用来源可信的文件，勿关闭系统安全保护。可用 PowerShell 的 Get-FileHash 对照下方 SHA-256。
+- 这一版没有代码签名，Windows 可能显示发布者未知。仅使用来源可信的文件，勿关闭系统安全保护。可用 PowerShell 的 Get-FileHash 对照下载区的 SHA-256。
 - 安装包和便携包为单独交付的构建产物。GitHub 的 Download ZIP 仅含源码，启动知阶.bat 继续作为网页版入口。
 
 ## 升级和备份
 
-升级前退出知阶并复制 `%LOCALAPPDATA%\ZhiStep\data` 到私有备份位置。已有 0.2.0 或后续版本时也可以先在「使用帮助」里点「备份本机数据」。然后运行新版安装包，或把便携包解压到新文件夹。启动时保留原课堂并按需新增计划和用时表。恢复备份前先退出，另存现有数据目录，复制所选备份到空 data 目录，命名为 classroom.sqlite3。备份含原文和作答，需单独保管及清除。
+升级前退出知阶并复制 `%LOCALAPPDATA%\ZhiStep\data` 到私有备份位置。已有 0.2.0 或后续版本时也可以先在「使用帮助」里点「备份本机数据」。然后运行新版安装包，或把便携包解压到新文件夹。首次打开有旧课堂的未迁移库时，先在数据目录的 `backups/zhistep-before-v1-<sha256>.sqlite3` 保存经完整性检查的快照。备份失败会中止升级，请检查空间和目录权限后重试。同一份快照可以重复恢复，备份需自行保管。恢复备份前先退出，另存现有数据目录，复制所选备份到空 data 目录，命名为 classroom.sqlite3。备份含原文和作答，需单独保管及清除。
+
+**回滚**　先另存新库和电脑上的备份，退出新版，恢复更新前的数据库副本并启动匹配版本。新版本产生的记录只保留在另存的副本中。切勿直接用旧程序写入升级后的数据库。
 
 ## 模型和资料
 
 首页点「接入 DeepSeek」，按提示在控制台创建密钥。桌面版默认只在本次运行使用。勾选加密保存后，用当前 Windows 账户的 DPAPI 保护密钥，保存至 `%LOCALAPPDATA%\ZhiStep\data\deepseek.key`。不要复制或分享这个文件。SQLite 备份不包含它。卸载保留数据目录，如需清除已保存的密钥，先在「模型设置」中断开连接。
 
-依次导入课程后，点「多门课一起规划」。有具体求职方向时可以写一句话。核对将发送的正文和费用，在「求职路线」点「分析全文并规划」。分析结果随课堂保存在本机。每章可打开「分析依据」核对原文，旧版的章首节选不会当作全文分析。也可在单份资料里直接点「DeepSeek 自动上课」。详见 [使用步骤](../README.md)、[大文件导入](大文件导入.md) 和 [学习计划](学习计划.md)。
+依次导入课程后，点「多门课一起规划」。有具体求职方向时可以写一句话。核对将发送的正文和费用，在「求职路线」点「分析全文并规划」。分析结果随课堂保存在本机。每章可打开「分析依据」核对原文，旧版的章首节选不会当作全文分析。也可在单份资料里点「开始上课」并确认本门课的发送范围。详见 [使用步骤](../README.md)、[大文件导入](大文件导入.md) 和 [学习计划](学习计划.md)。
 
 ## 学习记录
 
@@ -28,7 +34,7 @@
 
 ## 开发和再构建
 
-- 外壳在 desktop/windows/ZhiStep.cs，使用 WinForms 与 WebView2。虚拟域名 zhistep.example 映射到随包静态资源，限制外部导航和弹窗。没有 HTTP 监听器。桌面请求经 classroom/static/desktop.js、WebView2 消息和进程标准输入输出进入 classroom/desktop.py。只允许 home、run、source、planner、roadmap、action、model 和本机 pdf 预览八个入口。密钥经 model 独立传递，不写入课堂数据库。仅在主动点击控制台链接时，允许用系统浏览器打开 DeepSeek 密钥页面。
+- 外壳在 desktop/windows/ZhiStep.cs，使用 WinForms 与 WebView2。虚拟域名 zhistep.example 映射到随包静态资源，限制外部导航和弹窗。没有 HTTP 监听器。桌面请求经 classroom/static/desktop.js、WebView2 消息和进程标准输入输出进入 classroom/desktop.py。入口采用白名单，包含课堂、模型配置、本机 PDF 预览和书籍分批导入。密钥经 model 独立传递，不写入课堂数据库。仅在主动点击控制台链接时，允许用系统浏览器打开 DeepSeek 密钥页面。
 - 依赖锁定为 Windows x64 CPython 3.12.10 嵌入版，WebView2 SDK 1.0.3650.58，.NET Framework 4.8 参考程序集 1.0.3，Roslyn 4.12.0。Windows wheel 的散列保存在 desktop/windows/wheels.sha256。修改 requirements.lock 后重新下载并核验 Windows wheel，审查同步更新清单。
 - 下面的命令用于开发。构建机需 Python 3.12、dotnet 8 运行时、ImageMagick 7 的 magick、NSIS 3.11 的 makensis，并使其可从 PATH 运行。首次构建需要访问 python.org、NuGet 和 PyPI。只从审查过的干净工作区构建。开发时不要向 classroom、examples、schemas、prompts 中放入个人数据。
 - 构建产物位于 dist。脚本会重建 build/windows/ZhiStep。测试用户无需安装任何构建工具。
@@ -63,17 +69,16 @@ Windows 下在项目根目录复用已有环境。构建前确认打包目录没
 .\.venv\Scripts\python.exe scripts/native_check.py
 ```
 
-原生自动检查在完成构建的同一台 Windows 机器上运行，复用 build/windows 中的编译器、引用程序集和应用。只在临时目录编译带测试入口的隐藏窗口，测试配置与正式用户目录隔离。另可运行 `.\.venv\Scripts\python.exe scripts/upgrade_check.py 上一版解压目录\ZhiStep`，仅使用可信的 0.6.0 或更新版本。脚本让旧包生成合成数据库和备份，分别用新包检查记录及续课。
+## 验证与复现
 
-## 验证范围
+发布工作流从课堂源码基准和远端分配记录确定版本，向构建脚本传入 --version 与 --commit。构建器核对检出的完整提交、干净工作树和空 dist，并生成 EXE、清单、NSIS、安装信息和关于页的统一版本。开发中未提交的快照会带 -dev 标记。不要以开发快照代替发布版。
 
-0.12.0 在 Linux 上交叉构建 Windows x64 程序。校验了锁定的 Python、编译器、WebView2 和 wheel 文件。将安装程序解包，与免安装版、构建目录逐项对比，831 个应用文件一致。使用 Linux Python 3.12 运行包内应用代码，Chromium 模拟 WebView2 消息，验证课堂和关闭前保存。以 0.11.0 源码生成的隔离数据库和备份验证升级，覆盖原答、锁定、草稿、提示、续课与复测。
+在相同 Windows 构建环境运行以下命令。第一条使用 7-Zip 解开 NSIS。第二条使用临时路径和静默安装参数，不创建快捷方式或注册卸载项。仅对本机刚生成且可信的包运行安装检查。
 
-本版没有在真实 Windows 上执行安装、卸载或启动原生窗口。Windows DPAPI 只用替身测试文件流程。未调用真实付费模型。安装包未签名。
-
-本次构建 SHA-256
-
-```text
-481e9431f5d80f320c570f2bf4eb640b81db71a333cb71f630fdc0171174576b  ZhiStep-0.12.0-Windows-x64-Setup.exe
-7bede95a76b9631265dc6f5b295632486981865bd0310e84ed802c7a94714662  ZhiStep-0.12.0-Windows-x64-Portable.zip
+```powershell
+.\.venv\Scripts\python.exe scripts/verify_windows.py
+.\.venv\Scripts\python.exe scripts/verify_windows.py --install
+.\.venv\Scripts\python.exe scripts/teaching_check.py
 ```
+
+检查安装版、便携版与构建目录的完整文件表、SHA-256、版本和嵌入运行环境。隔离驱动加载两份包内的原生程序集，在临时用户目录中检验首页入口、密钥遮罩、演示课答疑、关窗和重启后的草稿与答疑记录。单实例入口和正式用户目录不参与测试。另以固定的 0.12.0 源码和锁定的嵌入运行时生成合成数据库与备份，验证升级后的原答、提示、锁定、草稿、续课与复测。也可运行 scripts/upgrade_check.py 并传入可信的前版解压目录。付费接口及真人试学单独记录，详见[验收表](最终用户验收.md)。

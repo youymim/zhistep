@@ -1,5 +1,5 @@
 import { $, button, modal, close } from "./ui.js";
-import { budgetForm, limits } from "./study.js";
+
 import { calendar, createPoint, editPoint, focusCard, quickTime, values } from "./planner.js";
 
 export function planningUI({ app, api, navigate, command, execute, clock, alertUser }) {
@@ -56,13 +56,6 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
       return navigate("focus/" + p.id);
     if (p.launch) return execute(command("focus",{choice:p.id, diagnose:kind==="诊断", retest:kind==="复测"}));
     if (p.owner) {
-      const original = await api("run/" + p.owner);
-      if (original.provider === "deepseek") {
-        modal("新一轮练习", `<p>复用所选片段和目标，新建课堂。不会覆盖旧作答，发送前仍需确认。</p>
-          ${budgetForm(plan.prices,"reviewBudget")}
-          ${plan.prices ? button("newReview",p.issue ? "打开待补目标" : p.evidenceRun ? "创建复测课堂" : "创建单目标课堂","primary","",p.id) : ""}`);
-        return;
-      }
       return execute(command("revisit",{target:p.owner, first:p.unit, choice:p.id}));
     }
     return navigate("focus/" + p.id);
@@ -118,10 +111,6 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
       document.getElementById("error"+i).scrollIntoView({block:"center"});
     },
     historyPoint: id => navigate("run/" + id),
-    newReview(id) {
-      const billing = limits("reviewBudget");
-      if (billing) return execute(command("revisit",{target:lookup(id).owner,first:lookup(id).unit,choice:id,...billing}));
-    },
     newPoint: () => create({}),
     jobPoint: i => {
       const q = plan.quotes[i];

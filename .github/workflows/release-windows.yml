@@ -1,0 +1,148 @@
+name: Windows x64 课堂体验版
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_only:
+        description: 只构建和测试，不创建标签或发布
+        type: boolean
+        default: true
+      recover_sha:
+        description: 可选，指定 main 上需要恢复的完整推送 SHA
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+# Keep each push, including one waiting behind another queued build.
+concurrency:
+  group: zhistep-windows-release
+  queue: max
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  DRY_RUN: ${{ inputs.build_only == true && 'true' || 'false' }}
+  REQUIRE_SIGNATURE: ${{ vars.REQUIRE_SIGNATURE }}
+
+jobs:
+  plan:
+    if: github.repository == 'youymim/zhistep' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    outputs:
+      items: ${{ steps.plan.outputs.items }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          RECOVER_SHA: ${{ inputs.recover_sha }}
+        run: python scripts/release_windows.py plan
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.items != '[]'
+    runs-on: windows-2025
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        item: ${{ fromJSON(needs.plan.outputs.items) }}
+    env:
+      VERSION: ${{ matrix.item.version }}
+      SOURCE_SHA: ${{ matrix.item.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.item.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 核对待构建提交
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected checkout' }
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Not a main commit' }
+          "$env:SOURCE_SHA $env:VERSION" | Set-Content "$env:RUNNER_TEMP/assignment.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.item.status == 'build' && env.DRY_RUN != 'true'
+        with:
+          name: reservation-${{ matrix.item.sha }}-${{ matrix.item.version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/assignment.txt
+          if-no-files-found: error
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.item.status == 'build'
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: matrix.item.status == 'build'
+        with:
+          dotnet-version: '8.0.x'
+      - name: 准备编译工具和 WebView2
+        if: matrix.item.status == 'build'
+        run: ./scripts/windows_tools.ps1
+      - name: 锁定依赖、检查协议与完整单测
+        if: matrix.item.status == 'build'
+        run: python scripts/setup.py
+      - name: 强制检查课堂回归、构建和验证
+        if: matrix.item.status == 'build'
+        run: .\.venv\Scripts\python.exe scripts/windows_ci.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.item.status == 'build'
+        with:
+          name: verified-${{ matrix.item.sha }}-${{ matrix.item.version }}-${{ matrix.item.attempt }}
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: [plan, build]
+    if: needs.build.result == 'success' && inputs.build_only != true
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        item: ${{ fromJSON(needs.plan.outputs.items) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.item.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.item.status != 'published'
+        with:
+          # A draft must reuse the original verified artifact even on a full rerun.
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.item.run }}
+          name: verified-${{ matrix.item.sha }}-${{ matrix.item.version }}-${{ matrix.item.attempt }}
+          path: stage
+          digest-mismatch: error
+      - name: 核对、发布、匿名下载并回写
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ITEM: ${{ toJSON(matrix.item) }}
+        run: python scripts/release_windows.py publish

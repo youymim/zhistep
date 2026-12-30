@@ -141,14 +141,14 @@ class Study(unittest.TestCase):
             self.assertRaises(Invalid,self.do,"plan")
 
     def test_cosmetic_review_cannot_advance_frozen_target(self):
-        self.begin("deepseek", budget=20)
+        self.begin("deepseek")
         with patch.object(DeepSeekProvider, "complete", side_effect=self.fake):
             self.do("plan", consent=True)
             self.do("teach", order=[0], goals=["余额"], consent=True)
             self.do("submit", text="30", consent=True)
             self.do("next")
         original = self.uid
-        self.uid = self.send("revisit", target=original, first=0, budget=10)["id"]
+        self.uid = self.send("revisit", target=original, first=0)["id"]
         with closing(server.connect()) as db:
             item = server.get_run(db,original)["steps"][0]["lesson"]["item"]
         item["public"]["exercise"] = item["public"]["exercise"].replace("balance","score").replace("31","34")
@@ -176,24 +176,22 @@ class Study(unittest.TestCase):
         self.assertRaises(Invalid, self.do, "plan")
         self.assertEqual(self.view()["units"], [])
 
-    def test_consent_budget_duplicate_and_usage(self):
-        self.assertRaises(Invalid, self.begin, "deepseek")
+    def test_consent_duplicate_and_usage(self):
         self.assertRaises(Invalid, self.send, "probe")
         with patch.object(DeepSeekProvider, "complete", side_effect=self.fake):
-            self.begin("deepseek", budget=10, limit=1)
+            self.begin("deepseek")
             self.assertRaises(Invalid, self.do, "plan")
             cmd = server.Command(action="plan", token=uuid4(), target=self.uid, revision=0, consent=True)
             self.assertEqual(server.act(cmd), server.act(cmd))
-            self.assertRaises(Invalid, self.do, "teach", order=[0], goals=["读码"], consent=True)
-            self.assertEqual(len(self.calls), 1)
-            self.assertEqual(self.view()["usage"]["calls"][0]["input"], 111)
-            with patch("classroom.pricing.rates",return_value={"input":"0.3","output":"9.5"}):
-                self.begin("deepseek", budget=1, maxOutput=4096)
-            self.assertRaises(Invalid, self.do, "plan", consent=True)
-            self.assertEqual(len(self.calls), 1)
+            self.do("teach", order=[0], goals=["读码"], consent=True)
+            self.assertEqual(len(self.calls), 2)
+            usage = self.view()["usage"]
+            self.assertEqual(usage["calls"][0]["input"], 111)
+            self.assertEqual(usage["current"]["input"], 222)
+            self.assertTrue({"budget", "warning", "limit", "reserved", "warnAt"}.isdisjoint(usage))
 
     def test_blind_snapshot_and_public_question(self):
-        self.begin("deepseek", budget=20)
+        self.begin("deepseek")
         with patch.object(DeepSeekProvider, "complete", side_effect=self.fake):
             self.do("teach", text="读入第一段，预测结果", consent=True)
             self.do("draft", text="我的草稿")
@@ -213,7 +211,7 @@ class Study(unittest.TestCase):
             self.assertEqual(self.view()["state"], "pending")
 
     def test_failure_no_grade_or_double_charge(self):
-        self.begin("deepseek", budget=30)
+        self.begin("deepseek")
         with patch.object(DeepSeekProvider, "complete", side_effect=self.fake):
             self.do("teach", text="输出是什么？", consent=True)
         self.do("draft", text="30")
@@ -258,39 +256,58 @@ class Study(unittest.TestCase):
             self.assertEqual(server.get_run(db, self.uid)["steps"][0]["draft"], "未提交")
         self.assertRaises(Invalid, self.view)
 
-    def test_updated_prices_are_frozen_and_warn_before_limit(self):
+    def test_missing_prices_do_not_affect_generation_or_restart(self):
         table = server.DB.parent / "rates.json"
-        table.write_text('{"deepseek-flash":{"input":"0.45","output":"1.23"}}',encoding="utf8")
-        self.begin("deepseek",budget=1,limit=5,maxOutput=512,timeout=9,warnAt=1)
-        table.write_text('{"deepseek-flash":{"input":"0","output":"1"}}',encoding="utf8")
-        self.assertIsNone(server.home()["prices"])
-        self.assertRaises(Invalid,self.begin,"deepseek",budget=1)
-        with patch.object(DeepSeekProvider,"complete",side_effect=self.fake):
-            self.do("plan",consent=True)
-            self.do("teach",order=[0],goals=["读数"],consent=True)
+        table.write_text('{"deepseek-flash":{"input":"0.45","output":"1.23"}}', encoding="utf8")
+        self.begin("deepseek", maxOutput=512, timeout=9)
+        self.assertIsNone(server.home()["prices"])  # old USD override has no verifiable validity date
+        with patch.object(DeepSeekProvider, "complete", side_effect=self.fake):
+            self.do("plan", consent=True)
+            self.do("teach", order=[0], goals=["读数"], consent=True)
         usage = self.view()["usage"]
-        self.assertEqual(usage["prices"],{"input":"0.45","output":"1.23"})
-        self.assertEqual(usage["calls"][0]["cost"],0.00894)
-        self.assertAlmostEqual(usage["reserved"],0.01788)
-        self.assertTrue(usage["warning"])
-        self.assertEqual((usage["maxOutput"],usage["timeout"]),(512,9))
-        self.assertRaises(Invalid,self.send,"revisit",target=self.uid,first=0,budget=1)
-        table.write_text('{"deepseek-flash":{"input":"0.25","output":"0.75"}}',encoding="utf8")
-        nxt = self.send("revisit",target=self.uid,first=0,budget=10,timeout=8,maxOutput=1000)["id"]
-        self.assertEqual(server.classroom(nxt)["usage"]["prices"]["input"],"0.25")
-        self.assertEqual(server.classroom(nxt)["usage"]["timeout"],8)
-        self.assertEqual(self.view()["usage"],usage)
+        self.assertIsNone(usage["prices"])
+        self.assertIsNone(usage["calls"][0]["cost"])
+        self.assertIsNone(usage["current"]["cost"])
+        self.assertEqual(usage["current"]["input"], 222)
+        self.assertEqual((usage["maxOutput"], usage["timeout"]), (512, 9))
+        nxt = self.send("revisit", target=self.uid, first=0, timeout=8, maxOutput=1000)["id"]
+        self.assertEqual(server.classroom(nxt)["usage"]["timeout"], 8)
+        self.assertEqual(self.view()["usage"], usage)
 
-    def test_check_two_review_calls_before_any_charge(self):
-        self.begin("deepseek",budget=10,limit=3)
-        with patch.object(DeepSeekProvider,"complete",side_effect=self.fake):
-            self.do("teach",text="直接练习",consent=True)
-            self.do("submit",text="30",consent=True)
+    def test_legacy_exhausted_limits_do_not_block_repeated_help_review_or_retest(self):
+        self.begin("deepseek")
+        def expensive(action, prompt):
+            reply = self.fake(action, prompt)
+            return Reply(reply.content, reply.finish, (300_000, 2000), 0)
+
+        with patch.object(DeepSeekProvider, "complete", side_effect=expensive), \
+                patch("classroom.pricing.rates", return_value=server.pricing.FLASH):
+            self.do("teach", text="直接练习", consent=True)
+            with closing(server.connect()) as db, db:
+                legacy = server.get_run(db, self.uid)
+                legacy.update(budget=1, limit=1, warnAt=1, prices={"input": "0.3", "output": "1.2"})
+                db.execute("UPDATE runs SET data=? WHERE id=?", (server.dump(legacy), self.uid))
+                db.execute("UPDATE calls SET reserved=999999999 WHERE target=?", (self.uid,))
+            for _ in range(25):
+                self.do("question", text="再解释一下", consent=True)
+            self.do("submit", text="28", consent=True)
+            self.do("retry")
+            self.do("submit", text="30", consent=True)
             self.do("appeal")
-            self.assertRaisesRegex(Invalid,"至少需要两次", self.do,"recheck",consent=True)
-        self.assertEqual(len(self.calls),2)
-        self.assertEqual(self.view()["state"],"pending")
-        self.assertEqual(len(self.view()["usage"]["calls"]),2)
+            self.do("recheck", consent=True)
+            self.assertEqual(self.view()["state"], "pending")
+            current = self.view()["usage"]["current"]
+            self.assertEqual(current["count"], 30)
+            self.assertEqual(current["input"], 9_000_000)
+            self.assertEqual(current["cost"], 18.48)
+            self.assertEqual(current["lowCost"], 9.24)
+            self.do("retain")
+            self.uid = self.send("revisit", target=self.uid, first=0)["id"]
+            self.do("teach", order=[0], goals=["直接练习"], consent=True)
+            usage = self.view()["usage"]
+            self.assertEqual(usage["total"]["count"], 31)
+            self.assertEqual(usage["current"]["count"], 1)
+            self.assertEqual(usage["today"]["count"], 31)
 
     def test_invalid_tariff_and_unknown_legacy_model_show_no_fictitious_cost(self):
         table = server.DB.parent / "rates.json"
@@ -299,20 +316,22 @@ class Study(unittest.TestCase):
             table.write_text(content,encoding="utf8")
             self.assertIsNone(server.home()["prices"])
         table.unlink()
-        self.begin("deepseek",budget=10)
+        self.begin("deepseek")
         with patch.object(DeepSeekProvider,"complete",side_effect=self.fake):
             self.do("plan",consent=True)
         with closing(server.connect()) as db, db:
             db.execute("UPDATE calls SET model='unknown' WHERE target=?",(self.uid,))
         usage = self.view()["usage"]
-        self.assertIsNone(usage["reserved"])
+        self.assertIsNone(usage["current"]["cost"])
         self.assertIsNone(usage["calls"][0]["cost"])
         self.assertEqual(usage["calls"][0]["input"],111)
-        self.assertRaisesRegex(Invalid,"费率",self.do,"teach",order=[0],goals=["读数"],consent=True)
+        with patch.object(DeepSeekProvider, "complete", side_effect=self.fake):
+            self.do("teach", order=[0], goals=["读数"], consent=True)
+        self.assertEqual(self.view()["state"], "open")
 
     def test_blocked_middle_goal_can_be_parked_and_repaired_without_regrading(self):
         sid = self.send("import",text=A+"\n\n"+B+"\n\namount = 2\namount += 8\nprint(amount)")["id"]
-        self.uid = self.send("study",target=sid,choice="deepseek",budget=25,first=1,last=3)["id"]
+        self.uid = self.send("study",target=sid,choice="deepseek",first=1,last=3)["id"]
         with patch.object(DeepSeekProvider,"complete",side_effect=self.fake):
             self.do("plan",consent=True)
             self.do("teach",order=[0,1,2],goals=["余额","座位","合计"],consent=True)
@@ -344,7 +363,7 @@ class Study(unittest.TestCase):
         point = next(p for p in plan["points"] if p["title"] == "座位")
         self.assertEqual(point["label"],"尚未验证")
         self.assertIn(point["id"],[d["id"] for d in plan["deferred"]])
-        self.uid = self.send("revisit",target=old,first=point["unit"],choice=point["id"],budget=10)["id"]
+        self.uid = self.send("revisit",target=old,first=point["unit"],choice=point["id"])["id"]
         self.assertEqual(self.view()["state"],"awaitLesson")
         self.assertRaises(Invalid,self.do,"supplement",first=2,last=2)
         self.do("supplement",first=2,last=3)
@@ -361,20 +380,20 @@ class Study(unittest.TestCase):
         self.assertEqual(fixed["label"],"本次独立完成")
 
     def test_parked_retest_retains_anchor_and_records_material_help(self):
-        self.begin("deepseek",budget=10)
+        self.begin("deepseek")
         with patch.object(DeepSeekProvider,"complete",side_effect=self.fake):
             self.do("plan",consent=True)
             self.do("teach",order=[0],goals=["读数"],consent=True)
             self.do("submit",text="30",consent=True)
             self.do("next")
         original = self.uid
-        self.uid = self.send("revisit",target=original,first=0,budget=10)["id"]
+        self.uid = self.send("revisit",target=original,first=0)["id"]
         blocked = Reply(json.dumps(dict(blocked="unreadable",need="核对换行。")),"stop",(90,20))
         with patch.object(DeepSeekProvider,"complete",return_value=blocked):
             self.do("teach",order=[0],goals=["读数"],consent=True)
         self.assertTrue(self.view()["testing"])
         self.do("parkUnit")
-        self.uid = self.send("revisit",target=self.uid,first=0,budget=10)["id"]
+        self.uid = self.send("revisit",target=self.uid,first=0)["id"]
         with patch.object(DeepSeekProvider,"complete",side_effect=self.fake):
             self.do("loadUnit",consent=True)
             self.assertEqual(self.calls[-1][1]["mode"],"review")
@@ -384,7 +403,7 @@ class Study(unittest.TestCase):
             self.assertEqual(server.get_run(db,self.uid)["steps"][0]["reviewOf"],[original,0])
 
     def test_park_only_goal_and_delete_all_related_data(self):
-        self.begin("deepseek",budget=10)
+        self.begin("deepseek")
         blocked = Reply(json.dumps(dict(blocked="conflict",need="两处规则有冲突。")),"stop",(90,25))
         with patch.object(DeepSeekProvider,"complete",return_value=blocked):
             self.do("teach",text="找出规则",consent=True)
@@ -398,7 +417,7 @@ class Study(unittest.TestCase):
         self.assertFalse(any(p.get("issue") for p in server.planner_view()["points"]))
 
     def test_custom_timeout_and_output_limit_reach_transport(self):
-        self.begin("deepseek",budget=10,maxOutput=888,timeout=12)
+        self.begin("deepseek",maxOutput=888,timeout=12)
         self.transport.side_effect = None
         self.transport.return_value.getresponse.side_effect = TimeoutError()
         with patch("classroom.providers.configured",return_value=True), patch.dict(
@@ -407,19 +426,20 @@ class Study(unittest.TestCase):
         self.transport.assert_called_once_with("api.deepseek.com",timeout=12)
         args = self.transport.return_value.request.call_args.args
         self.assertEqual(json.loads(args[2])["max_tokens"],888)
-        self.assertGreater(self.view()["usage"]["reserved"],0)
+        self.assertIsNone(self.view()["usage"]["current"]["cost"])
 
-    def test_retry_costs_keep_first_reservation_if_second_request_not_allowed(self):
-        self.begin("deepseek",budget=1,limit=1)
+    def test_retry_without_metered_usage_does_not_invent_a_cost(self):
+        self.begin("deepseek")
         with patch.object(DeepSeekProvider,"complete", return_value=Reply("{","stop",None)) as provider:
             self.assertRaises(Invalid,self.do,"plan",consent=True)
-            self.assertEqual(provider.call_count,1)
+            self.assertEqual(provider.call_count,2)
         usage = self.view()["usage"]
-        self.assertGreater(usage["reserved"],0)
+        self.assertEqual(usage["current"]["unknown"], 2)
+        self.assertIsNone(usage["current"]["cost"])
         self.assertEqual(usage["calls"][0]["status"],"invalid")
 
     def test_deepseek_timeout_is_not_retried(self):
-        self.begin("deepseek", budget=10)
+        self.begin("deepseek")
         self.transport.side_effect = None
         self.transport.return_value.getresponse.side_effect = TimeoutError()
         with patch("classroom.providers.configured", return_value=True), patch.dict(
@@ -427,8 +447,8 @@ class Study(unittest.TestCase):
             with self.assertRaisesRegex(Invalid, "可能已产生费用"):
                 self.do("plan", consent=True)
         self.assertEqual(self.transport.call_count, 1)
-        self.assertEqual(self.view()["usage"]["calls"][0]["status"], "network")
-        self.assertGreater(self.view()["usage"]["reserved"], 0)
+        self.assertEqual(self.view()["usage"]["calls"][0]["status"], "timeout")
+        self.assertIsNone(self.view()["usage"]["current"]["cost"])
 
     def test_private_leak_and_wrong_source(self):
         self.begin()

@@ -2,7 +2,6 @@
 from collections import defaultdict, deque
 from hashlib import sha256
 import json
-from math import ceil
 import time
 from uuid import uuid4
 
@@ -49,7 +48,7 @@ def _sources(db):
 
 def _input(db, folder):
     return dict(sources=_sources(db), goal=planning.read(db)[1]["prefs"]["goal"].strip(),
-                prices=pricing.rates(folder), **_protocols())
+                **_protocols())
 
 
 def _protocols():
@@ -102,13 +101,6 @@ def _request(db, job):
                 overview="\n".join(overview)[:1600])
 
 
-def _cost(prices, count):
-    # A ceiling for both attempts of every batch. Generation also checks each actual prompt.
-    if not prices:
-        return 0
-    return count * ceil(2 * pricing.estimate(prices, 96_000, OUTPUT) / pricing.CENT)
-
-
 def current(db, runs, plan):
     active = _get(db, "active")
     ids = _sources(db)
@@ -140,6 +132,8 @@ def _bundle(db, snapshot):
     batches = _batches(catalog)
     draft = _get(db, "draft")
     fingerprint = _fingerprint(snapshot, draft, misses)
+    if draft:
+        draft["snapshot"].pop("prices", None)
     if draft and draft["snapshot"] != snapshot:
         draft = None  # This also prevents reuse of any pre-0.12 chapter samples.
     return catalog, cached, misses, stats, batches, draft, fingerprint
@@ -151,17 +145,20 @@ def preview(db, runs, folder):
     catalog, cached, misses, stats, batches, draft, fingerprint = _bundle(db, snapshot)
     count = len(misses) + len(batches)
     completed = draft["planIndex"] if draft and not misses else 0
-    return dict(**result, **providers.model_status(folder), prices=snapshot["prices"], **stats,
+    if result["id"]:
+        result["usage"] = generation.usage(db, {"id": result["id"], "maxOutput": OUTPUT, "timeout": 60}) | {
+            "pastCalls": result["usage"].get("pastCalls", 0)}
+    return dict(**result, **providers.model_status(folder), prices=pricing.rates(folder), **stats,
                 fingerprint=fingerprint, catalog=analysis_cache.view(catalog, cached),
                 batches=count, planBatches=len(batches), completed=completed,
-                budget=_cost(snapshot["prices"], count), draftGoal=draft["goal"] if draft else None)
+                draftGoal=draft["goal"] if draft else None)
 
 
 def _start(db, cmd, folder):
     snapshot = _input(db, folder)
     catalog, _, misses, stats, batches, draft, fingerprint = _bundle(db, snapshot)
     require(cmd.target is None and cmd.choice == fingerprint,
-            "资料、目标、分析进度或费率已变动，请刷新后重新确认。")
+            "资料、目标或分析进度已变动，请刷新后重新确认。")
     goal = cmd.text.strip()
     require(len(goal) <= 150, "请把目标控制在 150 字内。")
     active = _get(db, "active")
@@ -180,16 +177,13 @@ def _start(db, cmd, folder):
     remaining = len(misses) + len(batches) - index
     if remaining:
         require(providers.configured(folder), "请先接入 DeepSeek。")
-        require(snapshot["prices"], "请核对本机费率。")
     job = dict(id=str(uuid4()), goal=goal, revision=0, snapshot=snapshot, batches=batches,
                planIndex=index, rows=draft["rows"] if index else [], analyses=misses,
                problems=[c for c in catalog if c.get("issue")], roadmap=True,
-               provider="deepseek", prices=snapshot["prices"], maxOutput=OUTPUT, timeout=60,
-               limit=2 * remaining, stopped=False, budget=_cost(snapshot["prices"], remaining))
+               provider="deepseek", maxOutput=OUTPUT, timeout=60, stopped=False)
     if resume:
         past = generation.usage(db, draft)
         job["pastCalls"] = draft.get("pastCalls", 0) + len(past["calls"])
-        job["pastCost"] = draft.get("pastCost", 0) + (past["reserved"] or 0)
     analysis_cache.register(db, catalog)
     _put(db, "draft", job)
     if not remaining:
@@ -206,8 +200,7 @@ def _publish(db, job):
                           for c in job["problems"]]
     for row in rows:
         row.pop("parts")
-    usage = generation.usage(db, job)
-    usage.update(pastCalls=job.get("pastCalls", 0), pastCost=job.get("pastCost", 0))
+    usage = dict(pastCalls=job.get("pastCalls", 0))
     # The draft and active rows have the same unique id. REPLACE also clears the draft.
     active = dict(id=job["id"], goal=job["goal"], sources=job["snapshot"]["sources"],
                   rows=rows, usage=usage, **_protocols())
@@ -230,7 +223,7 @@ def update(db, cmd, folder):
             "规划已更新或取消，请返回路线。")
 
     def preflight():
-        require(job["snapshot"] == _input(db, folder), "资料、目标或费率已变动，请刷新后重新规划。")
+        require(job["snapshot"] == _input(db, folder), "资料或目标已变动，请刷新后重新规划。")
         require(providers.configured(folder), "请先接入 DeepSeek。")
 
     preflight()
@@ -249,7 +242,7 @@ def update(db, cmd, folder):
     answer = generation.Generation(db, job, cmd, folder, preflight)(action, payload)
     db.execute("BEGIN IMMEDIATE")
     generation.check_revision(db, job)
-    require(job["snapshot"] == _input(db, folder), "资料、目标或费率已变动，未采用本次结果。")
+    require(job["snapshot"] == _input(db, folder), "资料或目标已变动，未采用本次结果。")
     if analyzing:
         analysis_cache.save(db, version, batch, answer)
     else:
@@ -261,6 +254,7 @@ def update(db, cmd, folder):
         _put(db, "draft", job)
     else:
         _publish(db, job)
+    generation.persisted(db, cmd)
     return job["id"]
 
 

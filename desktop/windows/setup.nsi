@@ -1,6 +1,12 @@
 Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
+!include "FileFunc.nsh"
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "ProductName" "知阶 ZhiStep"
+VIAddVersionKey "FileDescription" "知阶 Windows 体验版安装程序"
+VIAddVersionKey "LegalCopyright" "ZhiStep"
 Name "知阶 ZhiStep"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\ZhiStep"
@@ -34,6 +40,16 @@ Function .onInit
         MessageBox MB_OK|MB_ICONSTOP "请在 64 位 Windows 上使用此版本。"
         Abort
     ${EndIf}
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/ISOLATED" $1
+    ${IfNot} ${Errors}
+        ${If} $INSTDIR == "$LOCALAPPDATA\Programs\ZhiStep"
+            Abort
+        ${EndIf}
+        IfFileExists "$INSTDIR\*.*" 0 +2
+        Abort
+    ${EndIf}
     !insertmacro RequireClosed
 FunctionEnd
 
@@ -46,19 +62,29 @@ Section "知阶"
     SetOutPath "$INSTDIR"
     File /r "${PAYLOAD}\*"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
+    ; A silent custom install is self-contained and cannot touch the normal installation.
+    ${If} ${Silent}
+        ${AndIf} $INSTDIR != "$LOCALAPPDATA\Programs\ZhiStep"
+            Return
+    ${EndIf}
     CreateShortCut "$DESKTOP\知阶.lnk" "$INSTDIR\ZhiStep.exe"
     CreateShortCut "$SMPROGRAMS\知阶.lnk" "$INSTDIR\ZhiStep.exe"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhiStep" "DisplayName" "知阶 ZhiStep"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhiStep" "DisplayVersion" "0.12.0"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhiStep" "DisplayVersion" "${VERSION}"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhiStep" "DisplayIcon" "$INSTDIR\ZhiStep.exe"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhiStep" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
 SectionEnd
 
 Section "Uninstall"
     SetShellVarContext current
+    ${If} ${Silent}
+        ${AndIf} $INSTDIR != "$LOCALAPPDATA\Programs\ZhiStep"
+            Goto payloadOnly
+    ${EndIf}
     Delete "$DESKTOP\知阶.lnk"
     Delete "$SMPROGRAMS\知阶.lnk"
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhiStep"
+    payloadOnly:
     !include "${REMOVE_FILES}"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"

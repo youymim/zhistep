@@ -1,0 +1,6 @@
+{
+  "sources":[{"id":"P15","text":"给同一个列表取第二个名字，修改其中的元素，两个名字都能看到变化。"}],
+  "public":{"explanation":"两个人共用一张购物单。","exercise":"通过 b 增加一项，a 会变吗？","source_ids":["P15"]},
+  "recent":[{"kind":"概念答疑","text":"小陈用 a 打开购物单，小林用 b 打开同一张。"}],
+  "student":"那刚才谁是 b？","interruption":true
+}

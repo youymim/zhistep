@@ -84,9 +84,11 @@ class Classroom(unittest.TestCase):
         self.do("submit", choice="误以为复制")
         self.do("retry")
         self.do("submit", choice="只答结果")
-        self.assertEqual(self.step["events"][-1]["kind"], "教师例解")
-        self.assertRaises(Invalid, self.do, "retry")
-        self.assertRaises(Invalid, self.do, "submit", "[1,2]")
+        self.assertEqual(self.step["state"], "feedback")
+        self.assertFalse(any(e["kind"] == "教师例解" for e in self.step["events"]))
+        self.do("retry")
+        self.do("submit", choice="完整回答")
+        self.assertEqual(len(attempts(self.step)), 3)
 
     def test_solution_and_skip(self):
         self.do("submit", "[1,2]")

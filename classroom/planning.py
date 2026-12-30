@@ -449,7 +449,7 @@ def observe(db, run, cmd):
         db.execute("INSERT INTO study_time VALUES(?,?,?,?,?,?,?)",
                    (str(cmd.token), date.today().isoformat(), run["id"], "", now,
                     max(0, now - max(midnight, since)), "paused"))
-    if run["steps"] and cmd.action in ("submit", "solution", "skip", "void"):
+    if run["steps"] and cmd.action in ("submit", "solution", "skip", "void", "assess", "resolveReview"):
         step = run["steps"][-1]
         if step["state"] != "open":
             step["settled"] = date.today().isoformat()

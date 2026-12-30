@@ -20,8 +20,12 @@ def section(source, first, end):
     size, body, last = 0, False, first - 1
     for s in spans[first - 1:end]:
         length = s["end"] - s["start"]
-        if body and (s["kind"] in ("heading", "unclosed") or size + length > 3600
-                     or last - first + 1 >= 6):
+        # Keep a code block or the other half of a page break with its definition.
+        paired = last >= first and (s["kind"] in ("code", "codePart") or
+                  (s.get("page") and s["page"] != spans[last - 1].get("page")))
+        boundary = size + length > 3600 or last - first + 1 >= 6
+        if body and (s["kind"] in ("heading", "unclosed") or size + length > 12000
+                     or (boundary and (not paired or last - first + 1 >= 8))):
             break
         size += length
         last = s["number"]
@@ -54,11 +58,9 @@ def prepare(source, cmd):
         cmd = cmd.model_copy(update={"last": guide["last"]})
     sources = excerpts(source, cmd)
     require(cmd.choice in ("offline", "deepseek"))
-    if cmd.choice == "deepseek":
-        require(cmd.budget > 0, "请先填写本课预算（美分）。")
     return dict(course="material", name=f"{source['name']} · v{source['version']}",
                 sourceId=source["id"], sources=sources, provider=cmd.choice,
-                budget=cmd.budget, limit=cmd.limit, duration="每题 3–6 分钟",
+                duration="每题 3–6 分钟",
                 guide=guide, steps=[], units=[], keys=[], revision=0, paused=False, finished=False)
 
 
@@ -100,7 +102,6 @@ def revisit(old, cmd):
     key = unit_id(old, cmd.first)
     require(not cmd.choice or cmd.choice == key, "目标顺序已变动，请刷新计划。")
     unit = units[cmd.first]
-    require(old["provider"] == "offline" or cmd.budget > 0, "请为新一轮复测设置预算。")
     # A fresh review is scoped to one target, even when its original course had several.
     prior = [s["lesson"]["item"]["public"]["exercise"][:300]
              for s in old["steps"][cmd.first:cmd.first + 1]]
@@ -114,7 +115,7 @@ def revisit(old, cmd):
                 awaitLesson=bool(blocker), blockedUnits={key: blocker} if blocker else {},
                 unitIds=[key], reviewOf=anchor,
                 sources=related(old, unit["source_ids"]), provider=old["provider"],
-                budget=cmd.budget, limit=cmd.limit, duration=old["duration"], prior=prior, reviewGoal=unit["goal"],
+                duration=old["duration"], prior=prior, reviewGoal=unit["goal"],
                 steps=[], units=[unit], keys=[0] if blocker else [], revision=0, paused=False, finished=False)
 
 
@@ -161,7 +162,7 @@ def teach(run, previous, ask):
     unit = run["units"][len(run["steps"])]
     sources = related(run, unit["source_ids"])
     data = dict(unit=unit, level="初学", mode=run.get("mode", "teach"), sources=sources, gap="",
-                prior_tasks=[s["lesson"]["item"]["public"]["exercise"][:160] for s in run["steps"]])
+                prior_tasks=[s["lesson"]["item"]["public"]["exercise"][:160] for s in run["steps"][-5:]])
     if run.get("route"):
         data["route"] = route_context(run)
     if run.get("prior"):
@@ -179,6 +180,11 @@ def teach(run, previous, ask):
             data["gap"] = "上一题经过订正、帮助或示范，先用更小的例子讲解。"
         else:
             data["gap"] = "上一题未验证，请勿假定已经学会。"
+    if run.get("scope"):
+        from .turn import teaching_context
+        data.update(teaching_context(run))
+        if unit.get("variation"):
+            data.update(mode="transfer", gap="换一个实际情境验证同一关系，不能只改数字和变量。")
     item = ask("lesson", data)
     index = len(run["steps"])
     key = unit_id(run, index)
@@ -196,6 +202,9 @@ def teach(run, previous, ask):
     lesson = dict(key=key, version=str(uuid4()), title=unit["goal"], goal=unit["task"],
                   sources=sources, item=item, cases=[])
     mode = data["mode"] if data["mode"] != "teach" else ""
+    if mode == "transfer":
+        require(all(structure(s["lesson"]["item"]["public"]["exercise"]) != structure(exercise)
+                    for s in run["steps"]), "变式与原题过近，已保留进度。请换题重试。")
     if mode == "review":
         require(exercise[:300] not in run["prior"], "复测题重复，未入课。可换目标或稍后重试。")
         if run["provider"] == "deepseek":
@@ -209,6 +218,11 @@ def teach(run, previous, ask):
     events = []
     if issue and mode:
         events.append(dict(kind="核对资料", text="先测期间已重新查看相关材料，本题只记辅导。", help=True))
+    unfinished = run.pop("asideDraft", "")
+    if unfinished and run["steps"]:
+        # Keep unfinished interruptions in the previous record, never send them as answers.
+        run["steps"][-1]["events"].append(dict(kind="未判定草稿", text=unfinished))
+    run.pop("aside", None)
     run["steps"].append(dict(lesson=lesson, events=events, draft="", state="open", seen=seen,
                              mode=mode, priorKeys=run.get("priorKeys", []), reviewOf=run.get("reviewOf")))
 
@@ -232,6 +246,7 @@ def review(step, ask):
              "verify_void": "建议核实撤销"}[route]
     events.append(dict(kind="复核建议", attempt=answer["id"],
                        text=f"{label}（仍冻结） · {advice['reason']} {advice['repair']}"))
+    return route, blind, advice
 
 
 def supplement(run, source, cmd):
@@ -255,7 +270,10 @@ def park(run):
     run.setdefault("parked", []).append(run["units"].pop(index))
     run["unitIds"].append(run["unitIds"].pop(index))
     run["keys"] = list(range(len(run["units"])))
-    if len(run["units"]) == index:
+    if run.get("scope"):
+        run.pop("awaitLesson")
+        run["finished"] = len(run["units"]) == index and not (run.get("guide") or {}).get("more")
+    elif len(run["units"]) == index:
         run.pop("awaitLesson")
         run["finished"] = True
 
@@ -273,13 +291,15 @@ def change(run, cmd, previous, ask):
     if action == "plan":
         require(not run["steps"] and not run["units"])
         data = dict(objective=OBJECTIVE, level="初学", scope="仅所选片段", sources=run["sources"])
+        if run.get("scope") and run.get("guide"):
+            data["allow_explanation"] = not run.get("mode")
         if run.get("route"):
             data.update(route=route_context(run), objective=run["route"]["goal"])
         units = ask("plan", data)["units"]
         if run.get("guide"):
-            run["parked"] = [u for u in units if u["priority"] == "C"]
-            units = [u for u in units if u["priority"] != "C"]
-            run["finished"] = not units
+            from .turn import split_plan
+            units, run["parked"] = split_plan(run, units)
+            run["finished"] = not units and not run.get("reading") and not (run.get("scope") and run["guide"]["more"])
         run["units"] = units
         return
     if action == "beginGuided":
