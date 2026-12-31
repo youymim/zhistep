@@ -1,3 +1,4 @@
+import { nativeBookPicker, pickNativeBooks } from "./desktop.js";
 import { $, button, escape, libraryItems } from "./ui.js";
 
 export function bookPanel() {
@@ -113,7 +114,7 @@ export function installBooks(api, navigate, alertUser) {
   }
 
   async function upload(files) {
-    if (uploading || !files.length) return;
+    if (uploading || (files && !files.length)) return;
     const first = $("#bookFirst"), last = $("#bookLast");
     if (!first.reportValidity() || !last.reportValidity()) return;
     const range = {first:first.valueAsNumber || 1, last:last.valueAsNumber || 0};
@@ -121,6 +122,7 @@ export function installBooks(api, navigate, alertUser) {
     uploading = true;
     stop = false;
     try {
+      files ??= await pickNativeBooks();
       for (const file of files) {
         const ext = file.name.split(".").pop().toLowerCase();
         const limit = {md:8, markdown:8, txt:8, docx:32, pdf:1024}[ext];
@@ -129,9 +131,13 @@ export function installBooks(api, navigate, alertUser) {
         let part = {offset:0};
         try {
           while (part.offset < file.size && !stop) {
-            const chunk = file.slice(part.offset, part.offset + 640 * 1024);
-            const content = encode(new Uint8Array(await chunk.arrayBuffer()));
-            part = await send("append", {...part, content});
+            if (file.append) {
+              part = await file.append(part);
+            } else {
+              const chunk = file.slice(part.offset, part.offset + 640 * 1024);
+              const content = encode(new Uint8Array(await chunk.arrayBuffer()));
+              part = await send("append", {...part, content});
+            }
             const field = $("#bookTransfer");
             if (field) field.innerHTML = `正在本机暂存 ${escape(file.name)} · ${Math.floor(part.offset / file.size * 100)}%
               ${operation("stop","停止读取","")}`;
@@ -148,6 +154,7 @@ export function installBooks(api, navigate, alertUser) {
     } catch (error) {
       alertUser(error.message || "无法读取教材，请检查文件后重试。");
     } finally {
+      files?.forEach(file => file.close?.());
       uploading = false;
       if ($("#bookFile")) $("#bookFile").value = "";
       if ($("#bookTransfer")) $("#bookTransfer").replaceChildren();
@@ -165,6 +172,11 @@ export function installBooks(api, navigate, alertUser) {
     upload([...e.dataTransfer.files]);
   });
   document.addEventListener("click", async e => {
+    if (nativeBookPicker && e.target.id === "bookFile") {
+      e.preventDefault();
+      await upload(null);
+      return;
+    }
     const control = e.target.closest("[data-book]");
     if (!control) return;
     if (control.dataset.book === "stop") { stop = true; return; }

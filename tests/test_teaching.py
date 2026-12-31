@@ -282,6 +282,49 @@ class Teaching(unittest.TestCase):
         self.assertEqual(evidence["events"][0]["verdict"], "incorrect")
         self.assertEqual(evidence["events"][-1]["kind"], "更正判定")
         self.assertIn("本次独立完成", evidence["tags"])
+        self.move("extend")
+        recent = self.teacher.calls[-1][1]["recent"]
+        self.assertIn(CORRECT, str(recent))
+        self.assertNotIn("核对赋值前后的对象数量", str(recent))
+
+    def test_chapter_jump_keeps_unsent_draft_out_of_next_plan(self):
+        self.assertEqual(self.move("chapters")["chapters"], [{"number": 3, "title": "重新绑定"}])
+        self.move("draft", DRAFT)
+        self.move("chooseChapter", first=3)
+        self.assertEqual(self.view()["followup"], "extend")
+        self.assertEqual(len(self.teacher.calls), 2)
+        self.move("extend")
+        self.move("advance")
+        self.assertIn(DRAFT, str(self.view()["evidence"][0]).replace("\\n", "\n"))
+        self.assertIn("b = []", self.view()["task"]["exercise"])
+        self.assertEqual(self.move("chapters")["chapters"][0]["number"], 1)
+
+    def test_student_names_chapter_and_teacher_can_switch(self):
+        respond = self.teacher.respond
+
+        def select(action, data):
+            if action == "turn":
+                self.assertEqual(data["chapters"], ["P3 · 重新绑定"])
+                return dict(action="switch", target=data["chapters"][0], reply="接着看重新绑定。", source_ids=["P2"])
+            return respond(action, data)
+
+        with patch.object(self.teacher, "respond", side_effect=select):
+            self.say("直接讲重新绑定")
+        self.assertEqual(self.view()["followup"], "extend")
+        self.move("extend")
+        self.move("advance")
+        self.assertIn("b = []", self.view()["task"]["exercise"])
+
+    def test_chapter_jump_cannot_extend_consent(self):
+        sid = self.action("import", text=BOOK)["id"]
+        self.uid = self.action("study", choice="deepseek", target=sid, guided=True, consent=True, last=2)["id"]
+        self.move("plan")
+        self.move("beginGuided")
+        self.assertEqual(self.move("chapters")["chapters"], [])
+        self.assertRaises(Invalid, self.move, "chooseChapter", first=3)
+        self.move("revoke")
+        self.assertRaises(Invalid, self.move, "chapters")
+        self.assertEqual(len(self.teacher.calls), 4)
 
     def test_disputed_evidence_stays_frozen_during_next_section(self):
         self.answer(COPY)
@@ -293,6 +336,39 @@ class Teaching(unittest.TestCase):
         self.move("advance")
         self.assertIn("已冻结", self.view()["evidence"][0]["tags"][0])
         self.assertEqual(self.view()["title"], "重新绑定")
+
+    def test_retain_last_deferred_answer_reopens_for_correction(self):
+        self.answer(CORRECT)
+        self.move("extend")
+        self.move("advance")
+        self.answer(COPY)
+        self.say("我觉得你判错了")
+        self.move("verify")
+        self.move("defer")
+        self.move("finish")
+        calls = len(self.teacher.calls)
+        self.move("resolveReview", first=1, choice="retain")
+        self.assertFalse(self.view()["finished"])
+        self.assertEqual(calls, len(self.teacher.calls))
+        self.answer("[4]")
+        self.assertIn("订正完成", self.view()["evidence"][1]["tags"])
+
+    def test_reader_position_survives_drafts_but_not_new_tasks_or_deletion(self):
+        revision = self.view()["revision"]
+        self.move("position", first=390, choice="run")
+        self.assertEqual(self.view()["revision"], revision)
+        self.move("draft", DRAFT)
+        stale = self.action("position", target=self.uid, revision=revision, first=5, choice="run")
+        self.assertFalse(stale["saved"])
+        self.assertEqual(self.view()["place"], 390)
+        self.answer(CORRECT)
+        self.assertIsNone(self.view()["place"])
+        sid = self.action("import", text="翻页定位")["id"]
+        self.action("position", target=sid, first=160, choice="source")
+        self.assertEqual(server.material(sid)["place"], 160)
+        self.action("deleteSource", target=sid)
+        with closing(server.connect()) as db:
+            self.assertFalse(db.execute("SELECT * FROM reading_positions").fetchall())
 
     def test_revoke_prevents_future_requests_and_preference_is_local_to_course(self):
         self.say(PREFERENCE)

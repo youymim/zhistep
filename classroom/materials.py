@@ -15,11 +15,13 @@ OPEN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]|$)")
 
 
-def split_source(text, heading_text="", *, batch=False):
-    require(text.strip() and "\x00" not in text, "请使用有正文的 UTF-8 文本。")
+def split_source(text, heading_text="", *, batch=False, state=None):
+    """A resumable parser keeps the open marker only. No raw text is copied to job state."""
+    fence = state.get("fence") if state is not None else None
+    require((text.strip() or fence) and "\x00" not in text, "请使用有正文的 UTF-8 文本。")
     spans = []
     block = offset = 0
-    fence = None
+    continuing = bool(fence)
     paragraph = None
 
     def emit(kind, start, end):
@@ -36,22 +38,26 @@ def split_source(text, heading_text="", *, batch=False):
 
     for line in text.splitlines(keepends=True):
         if batch and len(spans) >= 1800 and not fence and paragraph is None:
-            return spans
+            break
         start = offset
         offset += len(line)
+        partial = batch and not start and state is not None and state.get("midline")
         if fence:
-            if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}\s*", line):
-                emit("code", block, offset)
+            if not partial and re.fullmatch(r" {0,3}" + fence[0] + "{" + str(fence[1]) + r",}\s*", line):
+                emit("codePart" if continuing else "code", block, offset)
+                if continuing:
+                    spans[-1]["continued"] = True
+                    continuing = False
                 fence = None
             continue
-        match = OPEN.match(line)
-        heading = HEADING.match(line) or (start == 0 and heading_text and line.strip() == heading_text)
+        match = not partial and OPEN.match(line)
+        heading = not partial and (HEADING.match(line) or (start == 0 and heading_text and line.strip() == heading_text))
         if not line.strip() or match or heading:
             if paragraph is not None:
                 emit("paragraph", paragraph, start)
                 paragraph = None
             if match:
-                fence = match.group(1)
+                fence = (match[1][0], len(match[1]))
                 block = start
             elif heading:
                 emit("heading", start, offset)
@@ -59,10 +65,23 @@ def split_source(text, heading_text="", *, batch=False):
             paragraph = start
     if fence:
         emit("unclosed", block, offset)
+        if continuing:
+            spans[-1]["continued"] = True
+    if state is not None:
+        state["fence"] = fence
     if paragraph is not None:
         emit("paragraph", paragraph, offset)
     require(len(spans) <= 2000, "段落太多，请分成几次导入。")
     return spans
+
+
+def resolve_fences(spans):
+    """Mark only a contiguous, now-closed chain as available. Keep all offsets and IDs."""
+    closed = False
+    for span in reversed(spans):
+        if closed and span["kind"] == "unclosed":
+            span["kind"] = "codePart"
+        closed = span["kind"] == "codePart" and span.get("continued", False)
 
 
 class Page(BaseModel):
@@ -74,22 +93,34 @@ class Page(BaseModel):
     edited: bool = False
 
 
-def assemble(pages):
+def assemble(pages, *, state=None):
     require(pages and sum(len(p.text) for p in pages) <= 180_000, "请分批导入，正文最多 18 万字。")
     parts, spans = [], []
     offset = 0
     last = 0
+    if state is None:
+        state = {}
     for p in pages:
         require(p.number > last, "文件页序应当递增。")
         last = p.number
         require(p.text.strip(), f"文件第 {p.number} 页没有正文。请粘贴文字或取消选中。")
-        for span in split_source(p.text, p.heading.strip()):
+        # Never infer continuity across an unreadable page, a skipped range, or
+        # the start of a new section with its own complete code example.
+        if p.number != state.get("page", 0) + 1:
+            state.clear()
+        if state.get("fence") and (HEADING.match(p.text) or p.heading.strip()):
+            standalone = split_source(p.text, p.heading.strip())
+            if any(s["kind"] == "code" for s in standalone):
+                state.clear()
+        for span in split_source(p.text, p.heading.strip(), state=state):
             span.update(number=len(spans) + 1, start=offset + span["start"], end=offset + span["end"],
                         page=p.number, printed=p.printed.strip(), heading=p.heading.strip(), edited=p.edited)
             spans.append(span)
+        state["page"] = p.number
         parts.append(p.text)
         offset += len(p.text) + 2
     require(len(spans) <= 2000, "段落太多，请分成几次导入。")
+    resolve_fences(spans)
     return "\n\n".join(parts), spans
 
 

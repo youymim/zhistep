@@ -120,7 +120,42 @@ setInterval(() => {
     modal("休息一下？",button("setReminder","继续学习","primary","",localStorage.getItem(reminderKey))+
       button("setReminder","延后 5 分钟","","","5")+button("pause","暂停")+button("setReminder","关闭提醒","","","0"));
 },1000);
-function draw() {
+// Store numeric offsets in the local learning database, separate from draft revisions.
+let reader = null;
+async function savePosition(active=reader) {
+  if (!active || active.locked) return;
+  clearTimeout(active.timer);
+  const y = Math.max(0,Math.round(window.scrollY));
+  if (active.y === y) return;
+  const {choice,record} = active;
+  const result = await api("action", command("position",{choice,target:record.id,
+    revision:record.revision ?? -1, first:y}),true);
+  if (result.saved) active.y = record.place = y;
+}
+function stopReading() {
+  savePosition().catch(()=>{});
+  reader = null;
+}
+function restorePosition(choice,record,resume=true) {
+  if (reader) clearTimeout(reader.timer);
+  const active = reader = {choice,record,locked:true};
+  requestAnimationFrame(() => {
+    if (reader !== active) return;
+    const y = resume ? record.place : null;
+    window.scrollTo(0,y ?? document.documentElement.scrollHeight);
+    active.y = Math.round(window.scrollY);
+    active.locked = false;
+  });
+}
+window.addEventListener("scroll", () => {
+  if (!reader || reader.locked) return;
+  clearTimeout(reader.timer);
+  reader.timer = setTimeout(()=>savePosition().catch(()=>{}),300);
+}, {passive:true});
+window.addEventListener("pagehide", () => savePosition().catch(()=>{}));
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+
+function draw(resume=false) {
   const waitingForUnit = run.state === "awaitLesson";
   const next = run.finished || run.paused ? null : run.id + "/" + run.number + (waitingForUnit ? "/prepare" : "");
   if (timedStep !== next) {
@@ -131,10 +166,7 @@ function draw() {
   app.innerHTML = run.provider === "deepseek" ? teacher.classroom(run) : lesson(run);
   if (run.provider === "deepseek") {
     document.body.classList.toggle("large", localStorage.getItem("zhistep-size")==="large");
-    requestAnimationFrame(() => {
-      if (!$("#thread")) return;
-      window.scrollTo(0, run?.place ?? document.documentElement.scrollHeight);
-    });
+    restorePosition("run",run,resume);
   }
   $("#tools").innerHTML =
     run.finished || run.paused
@@ -148,6 +180,7 @@ function navigate(hash) {
   location.hash = hash;
 }
 async function route() {
+  stopReading();
   const visit = ++page;
   pendingSection = null;
   if (mapJob) {
@@ -208,7 +241,7 @@ async function route() {
     if (isRun) {
       dashboard = identity;
       run = data;
-      draw();
+      draw(true);
     } else if (isSource) {
       source = data;
       if (!dashboard || dashboard === mapData) dashboard = await api("home");
@@ -216,6 +249,7 @@ async function route() {
 
       $("#tools").innerHTML = button("help", "使用帮助", "", "help");
       app.innerHTML = preview(data);
+      restorePosition("source",data);
     } else {
       batches = originalFile = null;
       dashboard = data;
@@ -224,7 +258,7 @@ async function route() {
       app.innerHTML = name === "library" ? library(data.sources) : home(data);
     }
     app.focus({ preventScroll: true });
-    if (!isRun || run.provider !== "deepseek") window.scrollTo(0, 0);
+    if (!isSource && (!isRun || run.provider !== "deepseek")) window.scrollTo(0, 0);
   } catch (e) {
     alertUser(
       e.permanent ? e.message : "暂时无法读取本机课堂，请确认服务正在运行。",
@@ -287,8 +321,7 @@ onDesktopClose(async () => {
   if (waiting) await interrupt("cancel");
   await clock.stop();
   await flush();
-  if (run?.provider === "deepseek" && !run.finished)
-    await api("action",command("savePlace",{target:run.id, revision:run.revision, first:Math.round(window.scrollY)}));
+  await savePosition();
 });
 window.addEventListener("pagehide", () => {
   if ($("#apiKey")) $("#apiKey").value = "";
@@ -355,6 +388,7 @@ async function execute(cmd) {
       const what = {plan:"老师正在备课",extend:"正在准备下一段",assess:"正在核对你的回答",verify:"正在独立复核",speak:"老师正在回答"}[cmd.action] || "正在准备讲解";
       notice.innerHTML = what + "…" + button("cancel", "取消本次") + button("pause", "暂停") + button("revoke", "撤回授权");
     }
+    if (["pause","note","preference","revoke","grant"].includes(cmd.action)) await savePosition();
     const result = await api("action", cmd);
     if (waiting === cmd) waiting = null;
     if (visit !== page) return;
@@ -373,11 +407,14 @@ async function execute(cmd) {
         return navigate("source/" + result.id);
       case "range":
         await route();
+        await new Promise(requestAnimationFrame);
         document
           .getElementById("P" + cmd.first)
           ?.scrollIntoView({ block: "center" });
         return;
       case "deleteSource":
+        if (reader) clearTimeout(reader.timer);
+        reader = null;
         return navigate("library");
       case "delete":
         // Refresh the home screen once. A late response must not reopen a dismissed dialog.
@@ -389,7 +426,7 @@ async function execute(cmd) {
     if (visit !== page) return;
     run = updated;
     if (location.hash !== "#run/" + run.id) return navigate("run/" + run.id);
-    draw();
+    draw(["note","preference","resume","revoke","grant"].includes(cmd.action));
     if (run.provider !== "deepseek" && ["next", "resume", "loadUnit", "parkUnit"].includes(cmd.action)) window.scrollTo(0, 0);
     if (cmd.action === "retry") $("#draft").focus();
     return updated;
@@ -503,7 +540,7 @@ async function interact(action, text="", fields={}) {
     text = "";
     fields = {};
     if (!current || !current.authorized || current.paused || current.finished) break;
-    if (!["challenge","continueTalk","grant","plan","beginGuided","speak","assess","advance","extend","verify","solution","skip","defer","loadUnit","parkUnit","resolveReview"].includes(action)) break;
+    if (!["chooseChapter","challenge","continueTalk","grant","plan","beginGuided","speak","assess","advance","extend","verify","solution","skip","defer","loadUnit","parkUnit","resolveReview"].includes(action)) break;
     action = current.followup;
   }
 }
@@ -664,6 +701,17 @@ async function act(action, value) {
     case "parkUnit":
       if (run.provider === "deepseek") return interact(action);
       break;
+    case "chapterList": {
+      await flush();
+      const current = run;
+      const list = await api("action",command("chapters",{target:run.id,revision:run.revision}));
+      if (current !== run || !$("dialog").open) return;
+      const content = list.chapters.map(({number,title})=>button("chooseChapter",title+" · P"+number,"row","book",number)).join("");
+      return modal("切换章节", content ? `<p>只列出本课已授权的章节。切换会将当前练习留在记录中，未提交草稿不计分。</p>${content}` :
+        "<p>本课范围内没有其他可跳转的标题。可回到资料库另选范围。</p>");
+    }
+    case "chooseChapter":
+      return interact("chooseChapter","",{first:Number(value)});
     case "tools":
       return teacher.tools(run);
     case "options":

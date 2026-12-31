@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import word_text
 from .engine import Invalid, require
-from .materials import Page, assemble, read_pdf, split_source
+from .materials import Page, assemble, read_pdf, resolve_fences, split_source
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS book_imports(
@@ -300,7 +300,7 @@ def _pdf_batch(job, stream):
             job["skipped"] += 1
             continue
         pages.append(Page(number=number, heading=p["heading"], text=p["text"]))
-    return assemble(pages) if pages else ("", [])
+    return assemble(pages, state=job.setdefault("parser", {})) if pages else ("", [])
 
 
 def _text_batch(job, stream):
@@ -314,30 +314,39 @@ def _text_batch(job, stream):
         raise Invalid("文字编码不正确，请另存为 UTF-8 后重试。") from None
     text = decoded[:BLOCK]
     if len(decoded) > len(text):
-        boundary = text.rfind("\n", BLOCK // 2)
+        boundary = max(text.rfind("\n"), text.rfind("\r"))
+        if decoded[boundary:boundary+2] == "\r\n":
+            boundary += 1
         if boundary >= 0:
-            text = text[:boundary+1]
-    if not text.strip():
+            text = decoded[:boundary+1]
+    parser = job.setdefault("parser", {})
+    if not text.strip() and not parser.get("fence"):
         spans = []
     else:
-        spans = split_source(text, batch=True)
+        spans = split_source(text, batch=True, state=parser)
         if len(spans) >= 1800:
             text = text[:spans[-1]["end"]]
-        if spans[-1]["kind"] == "unclosed" and job["cursor"] + bom + len(text.encode()) < job["total"]:
-            require(len(spans) > 1, "一个代码块超过单次读取范围，请按函数拆分后导入。")
+        # Prefer keeping a short example intact. A block longer than the read
+        # window advances as unresolved pieces until its actual closing line.
+        if (len(spans) > 1 and spans[-1]["kind"] == "unclosed"
+                and job["cursor"] + bom + len(text.encode()) < job["total"]):
             text = text[:spans.pop()["start"]]
+            parser.clear()
         if job["headings"]:
             headings = set(job["headings"])
             for span in spans:
-                if span["start"] + job["chars"] in headings:
+                if span["kind"] == "paragraph" and span["start"] + job["chars"] in headings:
                     span["kind"] = "heading"
+    parser["midline"] = not text.endswith(("\r", "\n"))
     job["cursor"] += len(text.encode()) + bom
     return text, spans
 
 
 def _split_code(text, spans):
     for s in spans:
-        if s["kind"] != "code" or s["end"] - s["start"] <= 12_000:
+        size = s["end"] - s["start"]
+        if (s["kind"] not in ("code", "codePart", "unclosed")
+                or size <= (12_000 if s["kind"] == "code" else 6_000)):
             yield s
             continue
         # Preserve every character and fence. Never imply that a fragment runs on its own.
@@ -348,7 +357,11 @@ def _split_code(text, spans):
                 cut = text.rfind("\n", start + 3000, end)
                 if cut >= 0:
                     end = cut + 1
-            yield s | dict(kind="codePart", start=start, end=end)
+            kind = "unclosed" if s["kind"] == "unclosed" else "codePart"
+            part = s | dict(kind=kind, start=start, end=end)
+            if start > s["start"]:
+                part["continued"] = True
+            yield part
             start = end
 
 
@@ -367,6 +380,7 @@ def _save_batch(db, job, text, spans):
         previous.append(s)
         if s["kind"] not in ("unclosed", "heading"):
             job["ready"] = True
+    resolve_fences(previous)
     job["chars"] = shift + len(text)
     require(job["chars"] <= MAX_CHARS and len(previous) <= MAX_SPANS,
             "本书达到 200 万字或 2 万段的本地保护上限，请把余下章节分开导入。")
@@ -421,14 +435,15 @@ def _batch(db, key, cursor):
             if job["state"] == "done":
                 _drop(key)
             return job
-        except Invalid as exc:
+        except (Invalid, OSError) as exc:
             db.rollback()
             db.execute("BEGIN IMMEDIATE")
             job = _read(db, key)
             if not job:
                 raise
             if job["state"] == "pending" and job["cursor"] == cursor:
-                job.update(state="failed", error=str(exc))
+                reason = str(exc) if isinstance(exc, Invalid) else "无法读取导入缓存，请检查本机文件后重试。"
+                job.update(state="failed", error=reason)
                 _write(db, job)
             return job
 

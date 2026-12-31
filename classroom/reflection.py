@@ -2,6 +2,7 @@
 from datetime import date, timedelta
 
 from .engine import attempts, require, status
+from .study import unit_id
 
 REMEDY = {
     "概念混淆": "先画出一个最小例子，逐步标注变化。",
@@ -60,26 +61,38 @@ def recurring(step, counts):
 def recap(runs, today, skipped):
     week = monday(today)
     errors, independent, helped, practice = [], [], [], []
+    latest = {}
     for r in runs:
-        for i, step in enumerate(r["steps"], 1):
+        for index in reversed(range(len(r["steps"]))):
+            step = r["steps"][index]
+            label = status(step)
+
             def row(a):
                 return dict(id=r["id"], revision=r["revision"], course=r["name"], title=step["lesson"]["title"],
-                            number=i, sequence=a["sequence"], attempt=a["id"], day=a["day"], text=a["text"],
+                            number=index+1, sequence=a["sequence"], attempt=a["id"], day=a["day"], text=a["text"],
                             task=step["lesson"]["item"]["public"]["exercise"], feedback=a["feedback"],
-                            simulated=a["simulated"], label=status(step))
+                            simulated=a["simulated"], label=label)
             frozen = step["state"] in ("pending", "void")
             for a, reason in mistakes(step):
                 errors.append(row(a) | dict(reason=reason, remedy=REMEDY[reason], editable=not frozen,
                                             selfTagged=not frozen and bool(a.get("reasonTag"))))
-            if frozen:
+            # Retain the full history above. A subsequent independent solution
+            # closes the need for practice only for this exact learning target.
+            answers = attempts(step)
+            if not answers or answers[-1]["simulated"]:
                 continue
-            for a in attempts(step):
-                if week <= a["day"] <= today and not a["simulated"]:
-                    if status(step) == "本次独立完成":
-                        independent.append(row(a))
-                    elif a["assisted"]:
-                        helped.append(row(a))
-                    elif a["verdict"] != "correct":
-                        practice.append(row(a))
+            a = answers[-1]
+            key = unit_id(r, index) if r["course"] == "material" else r["keys"][index]
+            if week <= a["day"] <= today and (key not in latest or a["day"] > latest[key][0]):
+                latest[key] = (a["day"], None if frozen else row(a), a["assisted"])
+    for _, item, assisted in sorted(latest.values(), key=lambda obs: obs[0], reverse=True):
+        if item is None:
+            continue
+        if item["label"] == "本次独立完成":
+            independent.append(item)
+        elif assisted:
+            helped.append(item)
+        else:
+            practice.append(item)
     return dict(week=week, skipped=skipped == week, independent=independent[:3], helped=helped[:3],
                 practice=(helped or practice or independent)[:1], errors=errors, reasons=REMEDY)

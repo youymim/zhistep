@@ -69,6 +69,8 @@ def followup(run):
         return "verify"
     if run.get("reading"):
         return ""
+    if run.get("jumpFirst"):
+        return "extend"
     steps = run["steps"]
     if not steps and not study.catalog(run):
         return "plan"
@@ -128,7 +130,7 @@ def learning(run):
                     item.update(from_step=prior["step"], from_attempt=prior["attempt"], from_check=prior["check"])
                 verified.append(item)
         label = status(step)
-        if label in ("订正完成", "受助完成", "看过答案 · 待复习") and key not in open_checks:
+        if label in ("受助完成", "看过答案 · 待复习") and key not in open_checks:
             open_checks[key] = dict(**ref, attempt=len(answers), observed="", feedback="", assisted=True,
                                     check="换一个新情境，独立应用这个关系。")
         if answers:
@@ -151,8 +153,10 @@ def teaching_context(run):
     for step in run["steps"][-3:]:
         if step["state"] in {"pending", "void"}:
             continue
+        effective = {a["id"]: a for a in attempts(step)}
         for event in step["events"][-10:]:
-            if event["kind"] not in {"原答", "补充作答", "插话", "老师", "概念答疑", "追问", "提示", "更正判定"}:
+            event = effective.get(event.get("id"), event)
+            if event["kind"] not in {"原答", "补充作答", "插话", "老师", "概念答疑", "追问", "提示"}:
                 continue
             recent.append({k: event[k][:420] for k in ("kind", "text", "feedback", "focus") if event.get(k)})
     if run.get("talks"):
@@ -222,7 +226,14 @@ def local(run, cmd):
         require(step["state"] == "pending")
         transition(dict(steps=[step], paused=False, finished=False), cmd.choice)
         step.pop("deferred", None)
-        run.pop("reviewIndex", None)
+        if run.get("reviewIndex") == index:
+            run.pop("reviewIndex", None)
+        if index == len(run["steps"]) - 1 and step["state"] in ("open", "feedback"):
+            run["finished"] = False
+        if cmd.choice == "void" and len(run["units"]) == len(run["steps"]):
+            # Generate a replacement only if the learner has no other queued task.
+            variation(run, index)
+            run["finished"] = False
     elif action == "discardAnswer":
         proposal = run.pop("pendingAnswer", None)
         require(proposal)
@@ -247,28 +258,95 @@ def variation(run, index):
     run["keys"] = list(range(len(run["units"])))
 
 
-def discuss(run, text, ask):
+def remember(run, text, result):
+    pref = result.get("preference")
+    if pref and pref in text and re.search("以后|今后|长期|总是|一直|往后", text):
+        run["preference"] = pref
+
+
+def chapters(run, source):
+    """Only present headings belonging to a continuous, authorized material range."""
+    if not source or not run.get("guide") or not authorized(run) or run.get("route"):
+        return {}
+    grant = run["scope"]
+    if source["id"] != grant["source"] or grant["selected"] is not None:
+        return {}
+    found = {}
+    body = False
+    for span in reversed(source["spans"][grant["first"]-1:grant["end"]]):
+        if span["kind"] == "heading":
+            title = source["original"][span["start"]:span["end"]].lstrip("# ").strip()
+            if title and body and span["number"] != run["guide"]["first"]:
+                found[span["number"]] = title[:100]
+        elif span["kind"] != "unclosed":
+            body = True
+    return dict(reversed(found.items()))
+
+
+def matching_chapters(run, text, source):
+    # Send only the title the student mentioned, never the rest of the table of contents.
+    ids = set(re.findall(r"(?<![A-Za-z0-9])P([0-9]{1,5})(?![0-9])", text))
+    found = {}
+    for n, title in chapters(run, source).items():
+        if str(n) in ids or title in text:
+            found[f"P{n} · {title}"] = n
+            if len(found) >= 8:
+                break
+    return found
+
+
+def choose_chapter(run, first):
+    require(authorized(run) and not run["finished"] and not run["paused"] and not followup(run)
+            and not run.get("awaitLesson") and disputed(run) is None, "先处理当前未完成的操作。")
+    if run.get("reading"):
+        finish_talk(run)
+    else:
+        require(run["steps"] and run["steps"][-1]["state"] in ("open", "feedback"))
+        transition(run, "skip")
+    # Preserve all old evidence, the draft and the order of IDs of unpresented goals.
+    at = len(run["steps"])
+    run["parked"] = run["units"][at:] + run.get("parked", [])
+    run["units"] = run["units"][:at]
+    run.update(keys=list(range(at)), jumpFirst=first, finished=False, aside=False)
+
+
+def discuss(run, text, ask, titles):
     require(text.strip())
     talk = run["talks"][-1]
     data = teaching_context(run) | dict(sources=talk["sources"], current=talk["title"],
-                                        student=text, state="reading", interruption=True)
+                                        student=text, state="reading", interruption=True, chapters=list(titles))
     def check(result):
+        if result["action"] == "switch" and result["target"] in titles:
+            return
         if result["action"] not in {"hint", "explain", "clarify", "pause", "resume", "skip", "practice"}:
             raise ValueError("not an answer")
 
     result = ask("turn", data, validator=check)
+    remember(run, text, result)
     talk["events"].extend([dict(kind="插话", text=text), dict(kind="老师", text=result["reply"])])
     run.pop("readDraft", None)
-    if result["action"] in ("resume", "skip", "practice"):
+    if result["action"] == "switch":
+        choose_chapter(run, titles[result["target"]])
+    elif result["action"] in ("resume", "skip", "practice"):
         finish_talk(run, result["action"] == "practice")
     elif result["action"] == "pause":
         run["paused"] = True
 
 
-def speak(run, cmd, ask):
+def speak(run, cmd, ask, source=None):
     text = cmd.text
+    if re.fullmatch(r"(?:今天)?(?:暂停|先暂停|先休息|休息一下|今天到这里|下课)[！。! ]*", text.strip()):
+        run["paused"] = True
+        if run.get("reading"):
+            run.pop("readDraft", None)
+        elif run.get("aside"):
+            run.pop("asideDraft", None)
+        elif run["steps"] and run["steps"][-1].get("draft") == text:
+            run["steps"][-1]["draft"] = ""
+        return
+    titles = matching_chapters(run, text, source)
     if run.get("reading"):
-        return discuss(run, text, ask)
+        return discuss(run, text, ask, titles)
     require(text.strip() and run["steps"] and not run.get("awaitLesson") and not run.get("pendingAnswer"))
     step = run["steps"][-1]
     require(step["state"] in ("open", "feedback", "pending") or disputed(run) is not None)
@@ -277,31 +355,26 @@ def speak(run, cmd, ask):
     count = len(run["steps"])
     remaining = [u["goal"] for u in run["units"][count:]]
     data = teaching_context(run) | dict(sources=lesson["sources"], public=lesson["item"]["public"],
-            current=lesson["title"], student=text, state=step["state"], remaining=remaining,
+            current=lesson["title"], student=text, state=step["state"], remaining=remaining, chapters=list(titles),
             interruption=aside, review_pending=disputed(run) is not None)
-    if re.fullmatch(r"(?:今天)?(?:暂停|先暂停|先休息|休息一下|今天到这里|下课)[！。! ]*", text.strip()):
-        result = dict(action="pause", reply="先休息，回来从这里接着学。", source_ids=[])
-    else:
-        def check(result):
-            action = result["action"]
-            if action == "answer" and (aside or step["state"] not in ("open", "feedback")):
-                raise ValueError("not an answer")
-            if action == "switch" and result.get("target") not in remaining:
-                raise ValueError("unknown target")
-            if action == "defer" and disputed(run) is None:
-                raise ValueError("no dispute")
-            if step["state"] == "pending" and action not in {"explain","clarify","defer","pause","dispute"}:
-                raise ValueError("pending dispute")
-            private = lesson["item"]["private"]
-            solution = private["solution"].strip()
-            if ((len(solution) > 5 and solution in result["reply"]) or
-                re.search(r"(?:答案|结果|输出)\s*(?:是|为|[:：])\s*" + re.escape(solution), result["reply"])):
-                raise ValueError("solution copied")
-        result = ask("turn", data, validator=check)
+    def check(result):
+        action = result["action"]
+        if action == "answer" and (aside or step["state"] not in ("open", "feedback")):
+            raise ValueError("not an answer")
+        if action == "switch" and result.get("target") not in remaining and result.get("target") not in titles:
+            raise ValueError("unknown target")
+        if action == "defer" and disputed(run) is None:
+            raise ValueError("no dispute")
+        if step["state"] == "pending" and action not in {"explain","clarify","defer","pause","dispute"}:
+            raise ValueError("pending dispute")
+        private = lesson["item"]["private"]
+        solution = private["solution"].strip()
+        if ((len(solution) > 5 and solution in result["reply"]) or
+            re.search(r"(?:答案|结果|输出)\s*(?:是|为|[:：])\s*" + re.escape(solution), result["reply"])):
+            raise ValueError("solution copied")
+    result = ask("turn", data, validator=check)
     action = result["action"]
-    pref = result.get("preference")
-    if pref and pref in text and re.search("以后|今后|长期|总是|一直|往后", text):
-        run["preference"] = pref
+    remember(run, text, result)
     if action == "answer":
         run["pendingAnswer"] = dict(text=text, version=lesson["version"], sequence=len(attempts(step)) + 1)
         step["draft"] = text
@@ -335,6 +408,8 @@ def speak(run, cmd, ask):
         run["aside"] = False
         if step["state"] == "feedback":
             step["state"] = "open"
+    elif action == "switch" and result["target"] in titles:
+        choose_chapter(run, titles[result["target"]])
     elif action in ("skip", "switch", "practice", "solution"):
         run["aside"] = False
         if action == "solution":
@@ -353,13 +428,15 @@ def speak(run, cmd, ask):
 def extend(run, source, cmd, ask):
     require(followup(run) == "extend")
     last = run["guide"]["last"]
-    guide = study.section(source, last+1, run["guide"]["end"])
-    selected = study.excerpts(source, cmd.model_copy(update={"first": last+1, "last": guide["last"]}))
+    first = run.get("jumpFirst", last+1)
+    guide = study.section(source, first, run["guide"]["end"], floor=run["scope"]["first"])
+    selected = study.excerpts(source, cmd.model_copy(update={"first": guide["first"], "last": guide["last"]}))
     data = dict(objective=study.OBJECTIVE, level="沿用课堂进度", scope="仅本节", sources=selected,
                 allow_explanation=True, **teaching_context(run))
     if run.get("route"):
         data.update(route=study.route_context(run), objective=run["route"]["goal"])
     units = ask("plan", data)["units"]
+    run.pop("jumpFirst", None)
     run.update(guide=guide, finished=False)
     merged = {s["id"]: s for s in run["sources"] + selected}
     run["sources"] = sorted(merged.values(), key=lambda s: s["number"])
@@ -380,7 +457,7 @@ def remote(run, cmd, previous, ask, source):
     require(not run["paused"] and not run["finished"])
     action = cmd.action
     if action == "speak":
-        speak(run, cmd, ask)
+        speak(run, cmd, ask, source)
         return
     require(action == followup(run))
     if action == "extend":
@@ -399,8 +476,9 @@ def remote(run, cmd, previous, ask, source):
         del run["pendingAnswer"]
         # At a natural stopping point a successful correction still needs independent evidence.
         # Do not displace the next planned section or schedule a chain of variants.
-        if (status(step) in ("订正完成", "受助完成") and not step.get("mode")
-                and not run.get("prior") and not (run.get("guide") or {}).get("more")
+        actual_gap = any(a["assisted"] or a["verdict"] in {"incorrect", "partial"} for a in attempts(step))
+        if (actual_gap and status(step) in ("订正完成", "受助完成") and not step.get("mode")
+                and not run.get("prior") and not run.get("route") and not (run.get("guide") or {}).get("more")
                 and len(run["steps"]) == len(run["units"])):
             variation(run, len(run["steps"])-1)
         if step["state"] == "pending":

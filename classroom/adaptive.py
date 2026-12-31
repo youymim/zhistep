@@ -33,8 +33,11 @@ def _record(progress, run, index, unit, point, today):
     if step["state"] not in ("void", "pending") and any(
             a["verdict"] in ("correct", "partial", "incorrect") for a in answers):
         progress.attempted.add(key)
-    if key in progress.results and progress.results[key]["day"] >= day:
-        return  # History is newest first, including ties on the same day.
+    prior = progress.results.get(key)
+    if prior and (prior["day"] > day or (prior["day"] == day and prior["runId"] != run["id"])):
+        # Histories arrive newest first. Within one lesson exercises arrive
+        # oldest first, so today's later variant supersedes the original.
+        return
     level = point.get("level", unit.get("priority", "A"))
     explicit = point.get("due", "")
     due = explicit or point.get("nextReview", "")

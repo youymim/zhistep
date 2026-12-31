@@ -13,18 +13,92 @@ OBJECTIVE = ("自学计算机，准备求职，时间有限。优先能读懂、
              "不预设岗位。若材料属于其他学科，改按该领域的实际应用和必要前置选重点。")
 
 
-def section(source, first, end):
-    """Only select whole spans. The end of the user's range is a hard boundary."""
+_INTRO = re.compile(
+    r"(?:目\s*录|前言|序言?|引言|致谢|背景(?:介绍)?|写在前面|关于本书|本书简介|版权(?:声明)?"
+    r"|(?:table of )?contents|preface|foreword|acknowledg(?:e)?ments|introduction)[：:]?", re.I)
+_CHAPTER = re.compile(r"^(?:第[\s\d零〇一二三四五六七八九十百]+[章篇节讲]|chapter\s+\d+|[0-9]+(?:\.\d+)+\s)", re.I)
+_CONTENTS = re.compile(r"(?:[.…·]{2,}|\s{3,})\s*\d+\s*$|\]\(#[^)]*\)\s*$")
+_CODE = re.compile(r"^(?:(?:def|class|if|for|while|return|import|from|public|const|let|var)\s+"
+                   r"|#include\b|[a-zA-Z_]\w*(?:\.\w+)*\s*(?:\(|[+*/-]?=(?!=)))")
+
+
+def _body_start(source, end):
+    """Skip only recognizable front matter with a usable successor in this selection."""
+    found, intro, candidate = False, False, None
+    for s in source["spans"][:end]:
+        if s["kind"] in ("unclosed", "code", "codePart"):
+            return (candidate or s["number"]) if found and s["kind"] != "unclosed" else 1
+        text = source["original"][s["start"]:s["end"]].strip()
+        lines = text.splitlines()
+        title = lines[0].strip("# \t") if lines else ""
+        contents = bool(lines and all(_CONTENTS.search(line[-160:]) for line in lines))
+        if _INTRO.fullmatch(title) or contents:
+            found, candidate = True, None
+            intro = not contents and not re.fullmatch(r"目\s*录|(?:table of )?contents", title, re.I)
+        elif s["kind"] == "heading" or _CHAPTER.match(title):
+            if found:
+                candidate = candidate or s["number"]
+                intro = False
+                if len(lines) > 1 and s["kind"] != "heading":
+                    return candidate
+        elif not found:
+            break
+        elif not intro:
+            return candidate or s["number"]
+    return 1
+
+
+def _paired(source, previous, current):
+    if previous.get("document") != current.get("document"):
+        return False
+    if previous.get("page") != current.get("page"):
+        return current.get("page") == (previous.get("page") or 0) + 1
+    if current["kind"] in ("code", "codePart"):
+        return True
+    start = current["start"]
+    return bool(_CODE.match(source["original"][start:min(start + 200, current["end"])].lstrip()))
+
+
+def section(source, first, end, *, floor=None):
+    """Select whole spans. Only a continuing class can reuse previously authorized context."""
     spans = source["spans"]
     require(1 <= first <= end <= len(spans), "请选择有效段号。")
+    if floor is None:
+        if first == 1:
+            first = _body_start(source, end)
+    else:
+        require(1 <= floor <= first, "请核对本课的授权范围。")
+    start = first
+    overlap = 0
+    if floor is not None and first > floor:
+        previous, current = spans[first - 2:first]
+        if (current["kind"] != "heading" and previous["kind"] not in ("unclosed", "heading")
+                and _paired(source, previous, current)
+                and current["end"] - current["start"] + previous["end"] - previous["start"] <= 12_000):
+            # Reserve room for one predecessor, but always advance by at least one new span.
+            start -= 1
+            overlap = previous["end"] - previous["start"]
     size, body, last = 0, False, first - 1
     for s in spans[first - 1:end]:
         length = s["end"] - s["start"]
-        # Keep a code block or the other half of a page break with its definition.
-        paired = last >= first and (s["kind"] in ("code", "codePart") or
-                  (s.get("page") and s["page"] != spans[last - 1].get("page")))
+        previous = spans[last - 1] if last >= first else None
+        if body and (s.get("document") != previous.get("document") or
+                     s.get("page", 0) > previous.get("page", 0) + 1):
+            break
+        paired = previous and _paired(source, previous, s)
+        if body and s["kind"] == "heading":
+            # A repeated PDF running header is useful only with the actual next paragraph.
+            following = spans[s["number"]] if s["number"] < end else None
+            if not (paired and s.get("heading") and s["heading"] == previous.get("heading")
+                    and following and following.get("page") == s.get("page")
+                    and following["kind"] not in ("heading", "unclosed")
+                    and last - first + 1 < 7
+                    and size + overlap + length + following["end"] - following["start"] <= 12_000):
+                break
+        if body and previous["kind"] == "heading":
+            paired = True
         boundary = size + length > 3600 or last - first + 1 >= 6
-        if body and (s["kind"] in ("heading", "unclosed") or size + length > 12000
+        if body and (s["kind"] == "unclosed" or size + length + overlap > 12000
                      or (boundary and (not paired or last - first + 1 >= 8))):
             break
         size += length
@@ -34,7 +108,7 @@ def section(source, first, end):
     require(body, "所选范围末尾只有标题，请扩大范围或从正文开始。")
     # A trailing title without any body should not create an empty follow-up lesson.
     more = any(s["kind"] != "heading" for s in spans[last:end])
-    return dict(first=first, last=last, end=end, more=more)
+    return dict(first=start, last=last, end=end, more=more)
 
 
 def excerpts(source, cmd):
@@ -55,7 +129,7 @@ def prepare(source, cmd):
     if cmd.guided:
         require(cmd.choice == "deepseek")
         guide = section(source, cmd.first, cmd.last)
-        cmd = cmd.model_copy(update={"last": guide["last"]})
+        cmd = cmd.model_copy(update={"first": guide["first"], "last": guide["last"]})
     sources = excerpts(source, cmd)
     require(cmd.choice in ("offline", "deepseek"))
     return dict(course="material", name=f"{source['name']} · v{source['version']}",

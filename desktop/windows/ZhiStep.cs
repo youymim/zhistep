@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -16,6 +17,107 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyVersion("@VERSION@.0")]
 [assembly: AssemblyInformationalVersion("@VERSION@+@COMMIT@")]
 
+// Local handles never leave the host. A ticket permits one sequential pass over a
+// user-selected file, with exactly the same append limits as classroom/books.py.
+internal sealed class SelectedBooks : IDisposable
+{
+    const int Chunk = 640 * 1024;
+    static readonly Dictionary<string, int> LimitMiB = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) {
+        {".txt", 8}, {".md", 8}, {".markdown", 8}, {".docx", 32}, {".pdf", 1024}
+    };
+    readonly Dictionary<Guid, FileStream> files = new Dictionary<Guid, FileStream>();
+    readonly System.Windows.Forms.Timer expiry = new System.Windows.Forms.Timer { Interval = 600000 };
+
+    public SelectedBooks() { expiry.Tick += (s,e) => Clear(); }
+
+    public void Close(Guid ticket)
+    {
+        if (files.TryGetValue(ticket, out var file)) {
+            files.Remove(ticket);
+            file.Dispose();
+        }
+        if (files.Count == 0) expiry.Stop();
+    }
+
+    public void Clear()
+    {
+        expiry.Stop();
+        foreach (var file in files.Values) file.Dispose();
+        files.Clear();
+    }
+
+    public void Dispose() { Clear(); expiry.Dispose(); }
+
+    static FileStream Open(string path)
+    {
+        // Exclude UNC/device paths, alternate streams, mapped network drives and links.
+        if (path.Length < 4 || path[1] != ':' || path[2] != '\\' || path.IndexOf(':', 2) >= 0 ||
+            !LimitMiB.TryGetValue(Path.GetExtension(path), out int limit))
+            throw new InvalidDataException();
+        DriveType drive = new DriveInfo(path).DriveType;
+        if (drive != DriveType.Fixed && drive != DriveType.Removable &&
+            drive != DriveType.CDRom && drive != DriveType.Ram)
+            throw new InvalidDataException();
+        for (var dir = Path.GetDirectoryName(path); dir != null; dir = Path.GetDirectoryName(dir))
+            if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException();
+        if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device)) != 0)
+            throw new InvalidDataException();
+        var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try {
+            if (!file.CanSeek || file.Length == 0 || file.Length > limit * 1024L * 1024)
+                throw new InvalidDataException();
+            return file;
+        } catch {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    public string Register(string[] paths)
+    {
+        Clear();
+        if (paths.Length > 32) throw new InvalidDataException();
+        var result = new List<string>();
+        try {
+            foreach (string path in paths) {
+                Guid ticket = Guid.NewGuid();
+                FileStream file = files[ticket] = Open(path);
+                string name = Uri.EscapeDataString(Path.GetFileName(path));
+                result.Add($"{{\"ticket\":\"{ticket}\",\"name\":\"{name}\",\"size\":{file.Length}}}");
+            }
+            if (files.Count != 0) expiry.Start();
+            return "[" + String.Join(",", result) + "]";
+        } catch {
+            Clear();
+            throw;
+        }
+    }
+
+    public async Task Append(TextWriter worker, Guid id, Guid ticket, int offset, string upload)
+    {
+        if (!files.TryGetValue(ticket, out var file) || offset != file.Position || offset >= file.Length)
+            throw new InvalidDataException();
+        string key = "null";
+        if (offset != 0 || upload != "") {
+            if (offset == 0 || !Guid.TryParseExact(upload, "D", out Guid uid)) throw new InvalidDataException();
+            key = $"\"{uid}\"";
+        }
+        expiry.Stop();
+        expiry.Start();
+        // No file bytes or base64 pass through the WebView. The worker receives an
+        // ordinary books.append and sends its offset acknowledgement directly to JS.
+        await Task.Run(() => {
+            var buffer = new byte[Chunk];
+            int count = file.Read(buffer, 0, buffer.Length);
+            if (count == 0) throw new EndOfStreamException();
+            string data = Convert.ToBase64String(buffer, 0, count);
+            worker.WriteLine($"{{\"id\":\"{id}\",\"path\":\"books\",\"cmd\":{{\"op\":\"append\"," +
+                $"\"offset\":{offset},\"upload\":{key},\"content\":\"{data}\"}}}}");
+        });
+        if (files.ContainsKey(ticket) && file.Position == file.Length) Close(ticket);
+    }
+}
+
 internal sealed class ClassroomWindow : Form
 {
     const string Origin = "https://zhistep.example";
@@ -30,12 +132,16 @@ internal sealed class ClassroomWindow : Form
         Font = new Font("Microsoft YaHei UI", 14)
     };
     Process worker;
-    StreamWriter requests;
+    TextWriter requests;
+    readonly SelectedBooks books = new SelectedBooks();
+    readonly Func<string[]> pickBooks;
+    bool bookBusy;
     TaskCompletionSource<bool> closing;
     bool exiting, loaded;
 
     ClassroomWindow()
     {
+        pickBooks = ChooseBooks;
         Text = Title;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         BackColor = Color.FromArgb(248,250,253);
@@ -70,10 +176,13 @@ internal sealed class ClassroomWindow : Form
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsZoomControlEnabled = true;
             core.Settings.IsWebMessageEnabled = true;
+            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.__zhiNativeBooks = true;");
+            if (exiting) return;
             core.SetVirtualHostNameToFolderMapping("zhistep.example", Path.Combine(Root, "ui"),
                 CoreWebView2HostResourceAccessKind.Deny);
             core.NavigationStarting += (s,e) => {
                 if (!e.Uri.StartsWith(Origin + "/", StringComparison.Ordinal)) e.Cancel = true;
+                else books.Clear();
             };
             core.NewWindowRequested += (s,e) => {
                 e.Handled = true;
@@ -103,8 +212,8 @@ internal sealed class ClassroomWindow : Form
                 Process.Start("https://developer.microsoft.com/microsoft-edge/webview2/#download");
             exiting = true;
             Close();
-        } catch (Exception ex) {
-            Fail("无法启动知阶，请检查安装文件、WebView2 和本地数据目录。\n" + ex.Message);
+        } catch (Exception) {
+            Fail("无法启动知阶，请检查安装文件、WebView2 和本地数据目录。");
         }
     }
 
@@ -118,9 +227,9 @@ internal sealed class ClassroomWindow : Form
         };
         start.EnvironmentVariables["ZHISTEP_DB"] = Path.Combine(Profile, "data", "classroom.sqlite3");
         worker = Process.Start(start);
-        requests = new StreamWriter(worker.StandardInput.BaseStream, new UTF8Encoding(false)) {
+        requests = TextWriter.Synchronized(new StreamWriter(worker.StandardInput.BaseStream, new UTF8Encoding(false)) {
             AutoFlush = true
-        };
+        });
         worker.OutputDataReceived += (s,e) => {
             if (e.Data != null) OnUI(() => view.CoreWebView2.PostWebMessageAsJson(e.Data));
         };
@@ -137,10 +246,55 @@ internal sealed class ClassroomWindow : Form
         catch (InvalidOperationException) { /* Window was closed. */ }
     }
 
+    string[] ChooseBooks()
+    {
+        using (var dialog = new OpenFileDialog {
+            Title = "选择本机教材（一次最多 32 份）", Multiselect = true, CheckFileExists = true,
+            RestoreDirectory = true, DereferenceLinks = false,
+            Filter = "教材 (*.txt;*.md;*.markdown;*.docx;*.pdf)|*.txt;*.md;*.markdown;*.docx;*.pdf"
+        }) {
+            return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileNames : Array.Empty<string>();
+        }
+    }
+
+    async void BookMessage(string message)
+    {
+        string[] fields = message.Split(':');
+        if (fields.Length < 2 || !Guid.TryParseExact(fields[1], "D", out Guid id)) return;
+        if (fields[0] == "book-close" && fields.Length == 2) { books.Close(id); return; }
+        string error = "读取已中断，请重新选择本机教材。";
+        if (!bookBusy && closing == null) {
+            bookBusy = true;
+            try {
+                if (fields[0] == "book-pick" && fields.Length == 2) {
+                    error = "请选择最多 32 份本机教材，检查文件大小、格式及读取权限。网络目录和链接请先另存到本机。";
+                    string data = books.Register(pickBooks());
+                    view.CoreWebView2.PostWebMessageAsJson($"{{\"id\":\"{id}\",\"status\":200,\"data\":{data}}}");
+                    return;
+                }
+                if (fields[0] == "book-read" && fields.Length == 5 &&
+                    Guid.TryParseExact(fields[2], "D", out Guid ticket) && int.TryParse(fields[3], out int offset)) {
+                    await books.Append(requests, id, ticket, offset, fields[4]);
+                    return;
+                }
+            } catch (Exception) {
+                // Dialog and filesystem exceptions may include the full local path.
+            } finally { bookBusy = false; }
+        }
+        if (!exiting) view.CoreWebView2.PostWebMessageAsJson(
+            $"{{\"id\":\"{id}\",\"status\":400,\"data\":{{\"error\":\"{error}\"}}}}");
+    }
+
     void Receive(object sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (exiting || !e.Source.StartsWith(Origin + "/", StringComparison.Ordinal)) return;
         var json = e.WebMessageAsJson;
+        if (json.Length < 200 && json.StartsWith("\"book-", StringComparison.Ordinal)) {
+            string message = e.TryGetWebMessageAsString();
+            // Open the modal dialog after returning from the WebView2 event.
+            OnUI(() => BookMessage(message));
+            return;
+        }
         if (json == "\"saved\"" || json == "\"save-failed\"") {
             closing?.TrySetResult(json == "\"saved\"");
             return;
@@ -186,6 +340,7 @@ internal sealed class ClassroomWindow : Form
 
     void StopWorker()
     {
+        books.Dispose();
         if (worker == null) return;
         try {
             requests?.Dispose();

@@ -136,7 +136,10 @@ def collect(runs, data, today):
     for run in runs:
         if run["course"] == "material":
             material_points(points, run)
-        for i, step in enumerate(run["steps"]):
+        # A transfer can reuse the same unit ID later in this very lesson. Visit
+        # later steps first, keeping history order for ties between lessons.
+        for i in reversed(range(len(run["steps"]))):
+            step = run["steps"][i]
             p = points[topic(run, i)]
             reflection.recurring(step, counts[p["id"]])
             answers = attempts(step)
@@ -145,6 +148,7 @@ def collect(runs, data, today):
                 # Resuming an older classroom must not move its evidence ahead of a newer day.
                 if "label" not in p or when > p["when"]:
                     p["label"] = status(step)
+                    p["frozen"] = step["state"] == "pending"
                     p["delayed"] = delayed(step, runs)
                     p["when"] = when
                     p["evidenceRun"] = run["id"]
@@ -159,7 +163,8 @@ def collect(runs, data, today):
                 current["closing"] = bool(not run.get("awaitLesson") and run["steps"] and run["steps"][-1]["state"]
                                           in ("shown", "passed", "void", "skipped"))
     for k, tally in counts.items():
-        if tally and tally.most_common(1)[0][1] >= 2 and points[k].get("label") != "本次独立完成":
+        if (tally and tally.most_common(1)[0][1] >= 2 and not points[k].get("frozen")
+                and points[k].get("label") != "本次独立完成"):
             points[k]["repairFirst"] = reflection.REMEDY[tally.most_common(1)[0][0]]
     return points
 
@@ -199,6 +204,11 @@ def enrich(points, data, today, samples):
                 p.update(label=other["label"], when=other["when"], evidenceRun=other["evidenceRun"],
                          sharedEvidence=other["id"])
             label = p["label"]
+            if p.get("frozen"):
+                # Keep any explicit date for a later decision, but do not use
+                # disputed evidence to schedule remediation or confer credit.
+                p.update(weak=False, nextReview="", done=False)
+                continue
             p["weak"] = label not in ("尚未验证", "本次独立完成")
             due = planner.review_day(label, p["when"], p["level"]) if p["when"] else ""
             if p.get("delayed"):
@@ -222,7 +232,8 @@ def tasks_for(points, runs, today):
         if not members:
             members = [points[root]]
         # A shared slot must open the same member whose date and excerpt are shown.
-        eligible = [x for x in members if x.get("resume") or (not x.get("issue") and x["level"] != "C")]
+        eligible = [x for x in members if x.get("resume") or
+                    (not x.get("issue") and not x.get("frozen") and x["level"] != "C")]
         p = min(eligible or members, key=lambda x: (
             bool(active and x.get("resume") != active), not bool(x.get("resume")),
             x["nextReview"] or "9999-12-31", x["done"], "SABC".index(x["level"]), x["high"]))
@@ -262,10 +273,16 @@ def tasks_for(points, runs, today):
             # Held in reserve until the transfer exercise has actually been attempted.
             if not any(root in other["deps"] for other in points.values()):
                 continue
+        blocked = ""
+        if not p.get("resume"):
+            if p.get("frozen"):
+                blocked = "判定待核对，暂不安排复测"
+            elif p.get("issue"):
+                blocked = "资料待补，请到课程重点核对选段"
         yield dict(id=root, point=p["id"], course=p["course"], title=p["title"], stop=stop,
                    builtin=p["id"] in DEFAULTS,
                    minutes=minutes, kind=kind, due=due, done=done, level=p["level"], deps=deps,
-                   blocked="资料待补，请到课程重点核对选段" if p.get("issue") and not p.get("resume") else "",
+                   blocked=blocked,
                    current=current, weak=p["weak"], skip=p["skip"], relevant=p["relevant"], why=why)
 
 
@@ -441,7 +458,7 @@ def log_time(db, cmd, run=None):
 
 def observe(db, run, cmd):
     now = time.time()
-    if cmd.action == "pause":
+    if cmd.action == "pause" or (cmd.action == "speak" and run["paused"]):
         run["pausedAt"] = now
     if cmd.action == "resume" and "pausedAt" in run:
         since = run.pop("pausedAt")
@@ -449,13 +466,22 @@ def observe(db, run, cmd):
         db.execute("INSERT INTO study_time VALUES(?,?,?,?,?,?,?)",
                    (str(cmd.token), date.today().isoformat(), run["id"], "", now,
                     max(0, now - max(midnight, since)), "paused"))
-    if run["steps"] and cmd.action in ("submit", "solution", "skip", "void", "assess", "resolveReview"):
-        step = run["steps"][-1]
-        if step["state"] != "open":
-            step["settled"] = date.today().isoformat()
-            rev, data = read(db)
-            k = topic(run, len(run["steps"]) - 1)
-            if k in data["marks"] or data["rules"].get(k, {}).get("due"):
-                data["marks"].pop(k, None)
-                data["rules"].get(k, {}).pop("due", None)
-                save(db, rev, data)
+    # A review changes the interpretation of an existing attempt. It is not a
+    # fresh attempt on today's last task (which can belong to another unit).
+    if not run["steps"]:
+        return
+    step = run["steps"][-1]
+    if cmd.action == "speak" and step["state"] in ("shown", "skipped"):
+        previous = db.execute("SELECT json_extract(data, '$.steps[#-1].state') FROM runs WHERE id=?",
+                              (run["id"],)).fetchone()
+        if not previous or previous[0] == step["state"]:
+            return
+    elif cmd.action not in ("submit", "solution", "skip", "assess") or step["state"] == "open":
+        return
+    step["settled"] = date.today().isoformat()
+    rev, data = read(db)
+    k = topic(run, len(run["steps"]) - 1)
+    if k in data["marks"] or data["rules"].get(k, {}).get("due"):
+        data["marks"].pop(k, None)
+        data["rules"].get(k, {}).pop("due", None)
+        save(db, rev, data)

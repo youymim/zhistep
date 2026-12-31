@@ -91,6 +91,7 @@ def connect():
         CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, name TEXT, version INTEGER,
             original TEXT, spans TEXT, first INTEGER, last INTEGER);
         CREATE TABLE IF NOT EXISTS source_hits(id TEXT PRIMARY KEY, hits TEXT);
+        CREATE TABLE IF NOT EXISTS reading_positions(id TEXT PRIMARY KEY, offset INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS requests(token TEXT PRIMARY KEY, target TEXT);
     """ + generation.SCHEMA + planning.SCHEMA + roadmap.SCHEMA + books.SCHEMA)
 
@@ -110,6 +111,11 @@ def get_run(db, target):
     row = db.execute("SELECT data FROM runs WHERE id=?", (target,)).fetchone()
     require(row, "课堂已删除，请返回首页。")
     return json.loads(row[0])
+
+
+def position(db, target, fallback=None):
+    row = db.execute("SELECT offset FROM reading_positions WHERE id=?", (str(target),)).fetchone()
+    return row[0] if row else fallback
 
 
 def get_source(db, target):
@@ -217,6 +223,7 @@ def classroom(target: UUID):
             data["usage"] = generation.usage(db, run)
             if run.get("provider") == "deepseek":
                 data.update(turn.projection(run))
+                data["place"] = position(db, target, data["place"])
                 if data.get("blind"):
                     data.pop("outline", None)
                 if run.get("reading"):
@@ -230,7 +237,8 @@ def classroom(target: UUID):
 @app.get("/api/source/{target}")
 def material(target: UUID):
     with closing(connect()) as db:
-        return get_source(db, str(target)) | {"bookmark": bookmarks(history(db)).get(str(target))}
+        return get_source(db, str(target)) | {"bookmark": bookmarks(history(db)).get(str(target)),
+                                              "place": position(db, target, 0)}
 
 
 @app.post("/api/pdf")
@@ -304,6 +312,7 @@ def delete_run(db, target):
     for table in ("calls", "requests"):
         db.execute(f"DELETE FROM {table} WHERE target=?", (target,))
     db.execute("DELETE FROM runs WHERE id=?", (target,))
+    db.execute("DELETE FROM reading_positions WHERE id=?", (target,))
     db.execute("DELETE FROM study_time WHERE owner=?", (target,))
 
 
@@ -346,16 +355,33 @@ def act(cmd: Command):
         if cmd.action == "clock":
             planning.log_time(db, cmd, get_run(db, str(cmd.target)) if cmd.target else None)
             return {"id": str(cmd.token)}
+        if cmd.action == "position":
+            # A scroll never advances the lesson, reorders history or invalidates a draft.
+            key = str(cmd.target)
+            require(0 <= cmd.first <= 50_000_000)
+            if cmd.choice == "source":
+                require(db.execute("SELECT 1 FROM sources WHERE id=?", (key,)).fetchone())
+            else:
+                require(cmd.choice == "run")
+                if get_run(db, key)["revision"] != cmd.revision:
+                    return {"saved": False}
+            db.execute("INSERT OR REPLACE INTO reading_positions VALUES(?,?)", (key, cmd.first))
+            return {"saved": True}
         if cmd.action in ("preferences", "today", "adjustTime", "addPoint", "pointRule",
                           "restorePoint", "markPoint", "removePoint", "skipWeek", "deferReview"):
             key = planning.update(db, history(db), cmd, get_source)
             db.execute("INSERT INTO requests VALUES(?,?)", (str(cmd.token), key))
             return {"id": key}
+        if cmd.action == "chapters":
+            run = get_run(db, str(cmd.target))
+            require(turn.authorized(run) and run["revision"] == cmd.revision, "课堂已变化，请重新打开。")
+            labels = turn.chapters(run, get_source(db, run["sourceId"]))
+            return {"chapters": [dict(number=n, title=t) for n, t in labels.items()]}
         if cmd.action == "previewLesson":
             source = get_source(db, str(cmd.target))
             guide = study.section(source, cmd.first, cmd.last)
             return dict(guide=guide, name=source["name"], sourceId=source["id"], route=guidance,
-                        sources=study.excerpts(source, cmd.model_copy(update={"last": guide["last"]})))
+                        sources=study.excerpts(source, cmd.model_copy(update={"first": guide["first"], "last": guide["last"]})))
         if cmd.action == "search":
             item = get_source(db, str(cmd.target))
             hits = search(item, cmd.text, cmd.first, cmd.last)
@@ -394,7 +420,12 @@ def act(cmd: Command):
                 if run["revision"] != cmd.revision:
                     return error("另一页面已更新课堂。请先复制草稿，再刷新确认进度。", 409)
                 teacher = run.get("provider") == "deepseek"
-                if teacher and cmd.action in turn.LOCAL:
+                if teacher and cmd.action == "chooseChapter":
+                    require(cmd.first in turn.chapters(run, get_source(db, run["sourceId"])),
+                            "该章节不在本课的可用范围内。")
+                    turn.choose_chapter(run, cmd.first)
+                    run["revision"] += 1
+                elif teacher and cmd.action in turn.LOCAL:
                     turn.local(run, cmd)
                     run["revision"] += 1
                 elif teacher and cmd.action == "finish":
@@ -421,7 +452,8 @@ def act(cmd: Command):
                     if teacher and run.get("pendingAnswer"):
                         require(cmd.action == "assess", "已有待判定的回答，请先核对。")
                     previous = history(db) if cmd.action in ("teach", "beginGuided", "next", "loadUnit", "advance") else ()
-                    source = get_source(db, run["sourceId"]) if cmd.action == "extend" else None
+                    source = (get_source(db, run["sourceId"]) if cmd.action == "extend" or
+                              (teacher and cmd.action == "speak" and run.get("guide") and not run.get("route")) else None)
                     # Legacy explicit authorization remains valid for one action only.
                     if teacher and (turn.authorized(run) or run.get("revoked")):
                         cmd = cmd.model_copy(update={"consent": turn.authorized(run)})
@@ -467,6 +499,9 @@ def act(cmd: Command):
             db.execute("DELETE FROM requests WHERE target=?", (target,))
         else:
             db.execute("INSERT INTO requests VALUES(?,?)", (str(cmd.token), target))
+        if cmd.action in ("delete", "deleteSource", "savePlace", "advance", "beginGuided", "extend",
+                          "chooseChapter", "speak", "assess", "finish", "verify", "continueTalk", "loadUnit"):
+            db.execute("DELETE FROM reading_positions WHERE id=?", (target,))
         if cmd.action not in ("delete","deleteSource"):
             generation.persisted(db, cmd)
         return {"id": target}

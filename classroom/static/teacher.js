@@ -119,6 +119,9 @@ export function tools(r) {
     ${r.notes.map(n=>`<p class="quoted">${e(n.text)}</p>`).join("")}
     <label>本课长期偏好<input id="preference" maxlength="100" placeholder="例如，以后尽量用 Java 举例" value="${e(r.preference)}"></label>
     ${b("preference","保存偏好","outline")}${b("forget","清除偏好")}
+    ${r.guide && !r.route && !r.blind && !r.finished && !r.paused && r.authorized && !r.followup &&
+       (r.reading || ["open","feedback"].includes(r.state)) && !r.canDefer ?
+       b("chapterList","切换章节","row","book") : ""}
     ${outline(r)}
     <div class="actions">${b("reminders","休息提醒","","clock")}${b("zoom","调整字号")}
     ${r.authorized ? b("revoke","撤回本课授权","danger") : ""}</div>`);
