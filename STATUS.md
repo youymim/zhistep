@@ -1,8 +1,8 @@
 # 知阶当前进度
 
 <!-- zhistep-downloads -->
-<!-- version 0.12.5 -->
-已发布 [v0.12.5 · Windows x64 未签名体验版](https://github.com/youymim/zhistep/releases/tag/v0.12.5)，三个附件已匿名下载并核对 SHA-256。 [构建提交](https://github.com/youymim/zhistep/commit/5a7ada04f73e7e952b106524519649cfcdceecd5) · [工作流](https://github.com/youymim/zhistep/actions/runs/52891601483)
+<!-- version 0.12.6 -->
+已发布 [v0.12.6 · Windows x64 未签名体验版](https://github.com/youymim/zhistep/releases/tag/v0.12.6)，三个附件已匿名下载并核对 SHA-256。 [构建提交](https://github.com/youymim/zhistep/commit/6e5cb1b7c6bd76ec8f20eb9c852a61c77cff1bee) · [工作流](https://github.com/youymim/zhistep/actions/runs/53228431455)
 <!-- /zhistep-downloads -->
 
 [开发任务书](GPT-开发任务书.md) · [课堂验收](docs/自动授课与交付.md) · [回归记录](docs/课堂回归-0.12.1.md) · [自动发布与恢复](docs/Windows自动发布.md)

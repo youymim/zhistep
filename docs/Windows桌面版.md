@@ -1,12 +1,12 @@
 # 知阶桌面版 · Windows x64
 
 <!-- zhistep-downloads -->
-<!-- version 0.12.5 -->
-已发布 [v0.12.5 · Windows x64 未签名体验版](https://github.com/youymim/zhistep/releases/tag/v0.12.5)，三个附件已匿名下载并核对 SHA-256。 [构建提交](https://github.com/youymim/zhistep/commit/5a7ada04f73e7e952b106524519649cfcdceecd5) · [工作流](https://github.com/youymim/zhistep/actions/runs/52891601483)
+<!-- version 0.12.6 -->
+已发布 [v0.12.6 · Windows x64 未签名体验版](https://github.com/youymim/zhistep/releases/tag/v0.12.6)，三个附件已匿名下载并核对 SHA-256。 [构建提交](https://github.com/youymim/zhistep/commit/6e5cb1b7c6bd76ec8f20eb9c852a61c77cff1bee) · [工作流](https://github.com/youymim/zhistep/actions/runs/53228431455)
 
-- ZhiStep-0.12.5-Windows-x64-Setup.exe，12967010 字节，SHA-256 为 `b11feed15a00c8426643b56afd01336c09ad99bcec10f0ad44de1882494da06d`
-- ZhiStep-0.12.5-Windows-x64-Portable.zip，16131724 字节，SHA-256 为 `7ba7be1e01a4d26f871389d3df1cf2c50470d5d6f4afeb43a60cd6d60a7b9e3a`
-- SHA256SUMS.txt，209 字节，SHA-256 为 `f8d3492aee6fa2fc31d7e2bc9db8a31801d8d963bfaa72363d285fcbc4f26209`
+- ZhiStep-0.12.6-Windows-x64-Setup.exe，12973209 字节，SHA-256 为 `49a9e5f9bc2b2b5276d12c9b610bf3ee9a1f7edb9b238349910cecd330c4ede5`
+- ZhiStep-0.12.6-Windows-x64-Portable.zip，16136245 字节，SHA-256 为 `5c921f4639d9ab421160ea19ebb4cc75dd488c01ebd180a09ad720414d421417`
+- SHA256SUMS.txt，209 字节，SHA-256 为 `018292eac1a3efa320ede282eb02185a5354dda68cbd2de201a8dec3edbd4b25`
 <!-- /zhistep-downloads -->
 
 这是本机单用户课堂的独立桌面窗口。安装包自带 CPython 和依赖，学习时无需运行命令、打开浏览器或启动网页服务。桌面版与网页端共用课堂界面和教学规则，默认离线，资料课可[配置 DeepSeek](环境与授权.md)。
