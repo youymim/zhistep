@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 
-from . import planner, study
+from . import planner, study, turn
 from .engine import attempts, status
 
 
@@ -65,6 +65,7 @@ def _record(progress, run, index, unit, point, today):
                  and not run.get("prior") and step["state"] != "skipped"
                  and result in ("未通过", "已看例解", "订正完成", "受助完成"))
     progress.results[key] = dict(day=day, result=result, due=due, immediate=immediate,
+                                 deferred=bool(step.get("deferred")),
                                  level=level, goal=unit["goal"], point=key, runId=run["id"], unit=index)
 
 
@@ -97,16 +98,20 @@ def _inspect(chapter, runs, points, today):
             continue
         units = study.catalog(run)
         current = len(run["steps"]) if run.get("awaitLesson") else max(0, len(run["steps"]) - 1)
-        active = not units and (window or len(local) == len(run["sources"]))
-        # Only a completed guided lesson covers its full window. A manual question
-        # may cite just one paragraph out of a much larger original selection.
-        planned = bool(units) and all(unit.get("priority") for unit in run["units"])
-        parked = any(u.get("priority") != "C" for u in run.get("parked", []))
+        active = (not units and (window or len(local) == len(run["sources"]))) or (window and run.get("reading"))
         simulated = run["provider"] != "deepseek" or any(
             a["simulated"] for step in run["steps"] for a in attempts(step))
-        if window and run["finished"] and not simulated and planned and not parked:
-            end = guide["last"] if guide["more"] else min(last, guide["end"])
-            progress.covered.update(range(guide["first"], end + 1))
+        if not simulated:
+            for start, end in run.get("readSections", []):
+                # A chapter jump can leave gaps between ranges. Never infer a
+                # read prefix from the highest numbered paragraph.
+                progress.covered.update(n for n in range(max(first, start), min(last, end) + 1)
+                                        if f"P{n}" in local)
+            if window and units and run["finished"] and turn.section_complete(run):
+                # Legacy classrooms only saved their final window. Beyond it
+                # more=False can also cover a trailing title with no body.
+                end = guide["last"] if guide["more"] else min(last, guide["end"])
+                progress.covered.update(range(guide["first"], end + 1))
         for index, unit in enumerate(units):
             refs = unit["source_ids"]
             if not refs or not all(s in local for s in refs):
@@ -128,8 +133,10 @@ def _inspect(chapter, runs, points, today):
             if index == current:
                 active = True
             if step:
+                if step.get("chapterJump") and not attempts(step):
+                    continue
                 _record(progress, run, index, unit, point, today)
-                if run["finished"]:
+                if run["finished"] and not step.get("chapterJump"):
                     progress.covered.update(local[s]["number"] for s in refs)
         if active and not run["finished"] and not progress.resume and not simulated:
             progress.resume = (rank, run["id"])
@@ -156,11 +163,12 @@ def _describe(chapter, progress, today):
     due = min((r["due"] for r in results if r["due"]), default="")
     start = next((n for n in range(chapter["first"], chapter["last"] + 1)
                   if n not in progress.covered), None)
-    independent = bool(results) and counts["独立完成"] == len(results)
-    done = independent and progress.complete and not (progress.resume or progress.held
+    assessed = len(results) - counts["待复核"]
+    independent = assessed > 0 and counts["独立完成"] == assessed
+    done = independent and not counts["待复核"] and progress.complete and not (progress.resume or progress.held
                                                         or progress.omitted or chapter.get("issue"))
     row = dict(chapter, effectivePriority=level, done=done, evidence=evidence, nextReview=due)
-    pace = "support" if results and not independent else "advance" if independent else "normal"
+    pace = "support" if assessed and not independent else "advance" if independent else "normal"
 
     def action(state, why, kind="", **fields):
         row.update(state=state, why=why)
@@ -169,7 +177,7 @@ def _describe(chapter, progress, today):
 
     if chapter.get("issue"):
         return action("资料待补", chapter["issue"])
-    if counts["待复核"]:
+    if any(r["result"] == "待复核" and not r["deferred"] for r in results):
         why = "原判已冻结，先核对这道题。不会根据争议结果安排补练。"
         return action("待复核", why, "resume", runId=progress.resume[1]) if progress.resume else action("待复核", why)
     if progress.resume:
@@ -191,6 +199,8 @@ def _describe(chapter, progress, today):
             return action("继续本章", f"接着学习本章第 {start} 段。", "study", start=start)
         why = "离线模拟未验证独立能力，先用一道新题检查。" if progress.simulations else chapter["reason"]
         return action("待学习", why, "study", start=start)
+    if counts["待复核"]:
+        return action("待复核", "争议已暂挂，原判不计入学习证据。可回到原课堂核对。")
     if done:
         return action("已独立完成", "本章已学目标均有独立作答记录。")
     if not results:
@@ -267,6 +277,8 @@ def arrange(chapters, runs, today, points):
         order[key] = progress.resume[0] if progress.resume else index
         # A section is not a whole chapter. Require coverage AND real attempts
         # before advancing. Explicit exclusions can be bypassed without credit.
+        if any(r["result"] == "待复核" for r in progress.results.values()):
+            continue
         if row["state"] in ("背景略读", "暂时跳过") or (
                 progress.complete and progress.results and not progress.held and not progress.resume
                 and row["state"] not in ("资料待补", "待复核")

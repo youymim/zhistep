@@ -135,14 +135,28 @@ def get_source(db, target):
     )
 
 
-def bookmarks(runs):
+def bookmarks(runs, db=None, source=None):
     """Each material version has its own place, including an unfinished lesson."""
     result = {}
+    replaced = {r["continuedFrom"] for r in runs if r.get("continuedFrom")}
     for r in runs:
         guide = r.get("guide")
-        if guide and r["sourceId"] not in result:
-            result[r["sourceId"]] = dict(name=r["name"], sourceId=r["sourceId"], guide=guide,
-                                          resume=None if r["finished"] else r["id"])
+        if not guide or r["sourceId"] in result or r["id"] in replaced:
+            continue
+        key = r["sourceId"]
+        if source and key != source["id"]:
+            continue
+        appended = None
+        if (db is not None and r["finished"] and not guide["more"] and r.get("bookThrough")
+                and not r.get("route") and turn.section_complete(r) and turn.authorized(r)
+                and r["scope"]["end"] == guide["end"]):
+            job = books._read(db, key)
+            if job and not job.get("manualRange") and job["count"] > guide["end"]:
+                appended = study.appended_guide(r, source or get_source(db, key))
+        result[key] = dict(name=r["name"], sourceId=key, guide=appended or guide,
+                           appended=bool(appended), resume=None if r["finished"] else r["id"])
+        if appended:
+            result[key]["previous"] = r["id"]
     return result
 
 
@@ -182,7 +196,7 @@ def home():
         ]
         plan = planning.view(db, previous)
         today = plan["days"][0]
-        continuation = next((m for m in bookmarks(previous).values()
+        continuation = next((m for m in bookmarks(previous, db).values()
                              if not m["resume"] and m["guide"]["more"]), None)
         return dict(courses=courses, runs=runs, sources=sources, continuation=continuation,
                     build=dict(version=version.VERSION, commit=version.COMMIT, channel=version.CHANNEL,
@@ -237,8 +251,9 @@ def classroom(target: UUID):
 @app.get("/api/source/{target}")
 def material(target: UUID):
     with closing(connect()) as db:
-        return get_source(db, str(target)) | {"bookmark": bookmarks(history(db)).get(str(target)),
-                                              "place": position(db, target, 0)}
+        source = get_source(db, str(target))
+        return source | {"bookmark": bookmarks(history(db), db, source).get(str(target)),
+                         "place": position(db, target, 0)}
 
 
 @app.post("/api/pdf")
@@ -258,6 +273,8 @@ class Command(BaseModel):
     last: int = 1
     diagnose: bool = Field(default=False, strict=True)
     guided: bool = Field(default=False, strict=True)
+    continueBook: bool = Field(default=False, strict=True)
+    bookStart: bool = Field(default=False, strict=True)
     routeChapter: str = Field(default="", max_length=32)
     routeVersion: UUID | None = None
     pace: str = Field(default="", max_length=12)
@@ -268,6 +285,34 @@ class Command(BaseModel):
     pages: list[Page] = Field(default_factory=list, max_length=100)
     order: list[int] = Field(default_factory=list, max_length=3)
     goals: list[str] = Field(default_factory=list, max_length=3)
+
+
+def book_selection(db, source, cmd):
+    """Record local bookmark eligibility separately from consent to send excerpts."""
+    if cmd.continueBook:
+        require(not cmd.routeChapter and not cmd.routeVersion and not cmd.bookStart)
+        mark = bookmarks(history(db), db, source).get(source["id"])
+        require(mark and mark["appended"] and cmd.first == mark["guide"]["last"] + 1
+                and cmd.first <= cmd.last <= mark["guide"]["end"], "书签或选段已变化，请重新预览新增内容。")
+        if cmd.action == "study":
+            require(cmd.guided and cmd.choice == "deepseek" and cmd.consent,
+                    "请先确认新增教材的发送范围。")
+        return dict(bookThrough=cmd.last, continuedFrom=mark["previous"])
+    if (cmd.routeChapter or cmd.routeVersion or cmd.first != 1 or source["first"] != 1
+            or source["last"] != len(source["spans"])):
+        return {}
+    job = books._read(db, source["id"])
+    if not job or job.get("manualRange") or job["kind"] == "collection":
+        return {}
+    if cmd.last == job["count"] and job["state"] != "done":
+        if cmd.action == "previewLesson":
+            # More batches can finish while the student is reading the consent dialog.
+            job["previewEnd"] = cmd.last
+            books._write(db, job)
+        return dict(bookThrough=cmd.last)
+    if cmd.bookStart and cmd.action == "study" and job.get("previewEnd") == cmd.last:
+        return dict(bookThrough=cmd.last)
+    return {}
 
 
 def source_change(db, target, cmd):
@@ -297,6 +342,10 @@ def source_change(db, target, cmd):
         item = get_source(db, target)
         require(1 <= cmd.first <= cmd.last <= len(item["spans"]), "请选择有效的段号范围。")
         db.execute("UPDATE sources SET first=?,last=? WHERE id=?", (cmd.first, cmd.last, target))
+        job = books._read(db, target)
+        if job:
+            job["manualRange"] = True
+            books._write(db, job)
     else:
         for run in history(db):
             if run.get("sourceId") == target:
@@ -349,6 +398,8 @@ def act(cmd: Command):
             db.execute("INSERT INTO requests VALUES(?,?)", (str(cmd.token), key))
             return {"id": key}
         guidance = None
+        if cmd.continueBook or cmd.bookStart:
+            require(cmd.action in ("previewLesson", "study"))
         if cmd.routeChapter or cmd.routeVersion:
             require(cmd.action in ("previewLesson", "study", "revisit"))
             guidance = roadmap.guidance(db, history(db), cmd)
@@ -380,7 +431,9 @@ def act(cmd: Command):
         if cmd.action == "previewLesson":
             source = get_source(db, str(cmd.target))
             guide = study.section(source, cmd.first, cmd.last)
+            selected = book_selection(db, source, cmd)
             return dict(guide=guide, name=source["name"], sourceId=source["id"], route=guidance,
+                        bookStart=bool(selected) and not cmd.continueBook, appended=cmd.continueBook,
                         sources=study.excerpts(source, cmd.model_copy(update={"first": guide["first"], "last": guide["last"]})))
         if cmd.action == "search":
             item = get_source(db, str(cmd.target))
@@ -410,7 +463,10 @@ def act(cmd: Command):
                     run["practiceFocus"] = study.practice_focus(old, cmd.first)
                 target = run["id"] = str(uuid4())
             elif cmd.action == "study":
-                run = study.prepare(get_source(db, target), cmd)
+                source = get_source(db, target)
+                run = study.prepare(source, cmd)
+                if cmd.guided or cmd.continueBook:
+                    run.update(book_selection(db, source, cmd))
                 target = run["id"] = str(uuid4())
             elif cmd.action == "start":
                 run = start(cmd.choice, history(db))
@@ -430,6 +486,7 @@ def act(cmd: Command):
                     run["revision"] += 1
                 elif teacher and cmd.action == "finish":
                     require(turn.followup(run) == "finish")
+                    turn.record_section(run)
                     run["finished"] = True
                     run["revision"] += 1
                 elif cmd.action == "supplement":
@@ -486,8 +543,8 @@ def act(cmd: Command):
             if cmd.action == "delete":
                 delete_run(db, target)
                 planning.cleanup(db, history(db))
-            elif cmd.action == "annotate":
-                # Editing an old mistake must not rewind the most recent lesson or bookmark.
+            elif cmd.action == "annotate" or (run["finished"] and cmd.action in ("note", "preference", "grant", "revoke")):
+                # A note or permission change on an old lesson must not rewind the bookmark.
                 db.execute("UPDATE runs SET data=? WHERE id=?", (dump(run), target))
             else:
                 planning.observe(db, run, cmd)

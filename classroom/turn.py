@@ -26,6 +26,35 @@ def authorized(run):
     return run.get("provider") == "deepseek" and bool(run.get("scope")) and run["scope"] == scope(run)
 
 
+def section_complete(run):
+    """Only a finished plan covers its full window, never a jump or a parked task."""
+    guide = run.get("guide")
+    if (not guide or run.get("reading") or run.get("jumpFirst") or run.get("awaitLesson")
+            or len(run["steps"]) != len(run["units"])):
+        return False
+    ids = {f"P{n}" for n in range(guide["first"], guide["last"] + 1)}
+    # Older builds parked lectures alongside unpresented targets. Match both
+    # the title and the actual sources before counting one as read.
+    heard = {(t["title"], frozenset(s["id"] for s in t["sources"]))
+             for t in run.get("talks", []) if t.get("completed", True)}
+    for u in run.get("parked", []):
+        if (u.get("priority") != "C" and ids.intersection(u["source_ids"])
+                and (u["goal"], frozenset(u["source_ids"])) not in heard):
+            return False
+    return all(u.get("priority") for u in run["units"])
+
+
+def record_section(run):
+    """Keep reading ranges on this material version, outside the grading events."""
+    if not section_complete(run):
+        return
+    guide = run["guide"]
+    window = [guide["first"], guide["last"]]
+    ranges = run.setdefault("readSections", [])
+    if window not in ranges:
+        ranges.append(window)
+
+
 def split_plan(run, units):
     """A short explanation is part of the conversation, never a scored step."""
     active, parked = [], []
@@ -38,16 +67,20 @@ def split_plan(run, units):
                 sources=study.related(run, unit["source_ids"]), events=[], version=str(uuid4())))
             run["reading"] = True
         (parked if explanation or unit["priority"] == "C" else active).append(unit)
+    if not active and not run.get("reading"):
+        # An all-background section never reaches a question or a finish click.
+        record_section(run)
     return active, parked
 
 
-def finish_talk(run, practice=False):
+def finish_talk(run, practice=False, *, skipped=False):
     require(run.get("reading") and not run["paused"] and not run["finished"])
     talk = run["talks"][-1]
     draft = run.pop("readDraft", "")
     if draft:
         talk["events"].append(dict(kind="未判定草稿", text=draft))
     run.pop("reading")
+    talk["completed"] = not skipped
     if practice:
         i = next(i for i, u in enumerate(run["parked"]) if u["goal"] == talk["title"]
                  and set(u["source_ids"]) == {s["id"] for s in talk["sources"]})
@@ -56,6 +89,8 @@ def finish_talk(run, practice=False):
             run["unitIds"].insert(at, run["unitIds"].pop(len(run["units"]) + i))
         run["units"].insert(at, run["parked"].pop(i))
         run["keys"] = list(range(len(run["units"])))
+    if not skipped:
+        record_section(run)
     if len(run["steps"]) == len(run["units"]) and not run["guide"]["more"]:
         run["finished"] = True
 
@@ -299,10 +334,11 @@ def choose_chapter(run, first):
     require(authorized(run) and not run["finished"] and not run["paused"] and not followup(run)
             and not run.get("awaitLesson") and disputed(run) is None, "先处理当前未完成的操作。")
     if run.get("reading"):
-        finish_talk(run)
+        finish_talk(run, skipped=True)
     else:
         require(run["steps"] and run["steps"][-1]["state"] in ("open", "feedback"))
         transition(run, "skip")
+        run["steps"][-1]["chapterJump"] = True
     # Preserve all old evidence, the draft and the order of IDs of unpresented goals.
     at = len(run["steps"])
     run["parked"] = run["units"][at:] + run.get("parked", [])
@@ -328,7 +364,7 @@ def discuss(run, text, ask, titles):
     if result["action"] == "switch":
         choose_chapter(run, titles[result["target"]])
     elif result["action"] in ("resume", "skip", "practice"):
-        finish_talk(run, result["action"] == "practice")
+        finish_talk(run, result["action"] == "practice", skipped=result["action"] == "skip")
     elif result["action"] == "pause":
         run["paused"] = True
 
@@ -436,6 +472,7 @@ def extend(run, source, cmd, ask):
     if run.get("route"):
         data.update(route=study.route_context(run), objective=run["route"]["goal"])
     units = ask("plan", data)["units"]
+    record_section(run)
     run.pop("jumpFirst", None)
     run.update(guide=guide, finished=False)
     merged = {s["id"]: s for s in run["sources"] + selected}

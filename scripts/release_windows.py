@@ -190,6 +190,48 @@ def tag_target(tag):
     return ref["sha"]
 
 
+def confirmed(read, label):
+    """Wait only for temporarily missing state. Identity failures must never be retried."""
+    for delay in (0, 1, 2, 4, 8):
+        if delay:
+            print(f"Waiting {delay}s for {label} to become visible")
+            time.sleep(delay)
+        try:
+            result = read()
+        except HTTPError as exc:
+            if exc.code not in (404, 408, 429, 500, 502, 503, 504):
+                raise
+        except OSError:
+            pass
+        else:
+            if result is not None:
+                return result
+    raise ValueError(f"Could not confirm {label} after bounded read retries")
+
+
+def confirm_tag(tag, sha):
+    actual = confirmed(lambda: tag_target(tag), f"tag {tag}")
+    if actual != sha:
+        raise ValueError(f"Unexpected tag {tag}: expected {sha}, received {actual}")
+
+
+def ensure_tag(tag, sha):
+    current = tag_target(tag)
+    if current is not None:
+        if current != sha:
+            raise ValueError(f"Unexpected tag {tag}: expected {sha}, received {current}")
+        return
+    try:
+        api("git/refs", "POST", dict(ref="refs/tags/" + tag, sha=sha))
+    except HTTPError as exc:
+        if exc.code not in (409, 422, 500, 502, 503, 504):
+            raise
+        print(f"Tag creation returned HTTP {exc.code}, checking the immutable ref")
+    except OSError:
+        print("Tag creation response unavailable, checking the immutable ref")
+    confirm_tag(tag, sha)
+
+
 def note(sha, version, releases, run, attempt):
     earlier = [r for r in releases if not r["draft"] and re.search(MARKER, r.get("body") or "")
                and re.fullmatch("v" + VERSION, r["tag_name"])
@@ -233,10 +275,24 @@ def verify_assets(assets, records, complete=True):
 
 def upload(release, folder, records):
     path = f"releases/{release['id']}"
+    sha, tag = release["target_commitish"], release["tag_name"]
+    original = check_owner(release, sha).groups()
+    if not release["draft"]:
+        raise ValueError("Only verified drafts accept uploads")
     have = verify_assets(release["assets"], records, complete=False)
-    for name in records.keys() - have:
+    for name in sorted(records.keys() - have):
         api(f"{path}/assets?name={quote(name)}", "POST", (folder / name).read_bytes())
-    verify_assets(api(path)["assets"], records)
+
+    def uploaded():
+        current = api(path)
+        if (current["id"] != release["id"] or current["tag_name"] != tag or not current["draft"]
+                or check_owner(current, sha).groups() != original):
+            raise ValueError("Unexpected release identity after upload")
+        seen = verify_assets(current["assets"], records, complete=False)
+        return current if seen == records.keys() else None
+
+    confirmed(uploaded, "verified draft assets")
+    confirm_tag(tag, sha)
     return api(path, "PATCH", dict(draft=False, prerelease=True, make_latest="false"))
 
 
@@ -349,14 +405,12 @@ def publish(item, folder):
                           name=f"知阶 ZhiStep {tag} · Windows 体验版", body=body, prerelease=True, make_latest="false"))
         check_owner(release, sha)
         # Recheck after the draft was created. Never try to move a new or existing ref.
-        if tag_target(tag) is None:
-            api("git/refs", "POST", dict(ref="refs/tags/" + tag, sha=sha))
-        if tag_target(tag) != sha:
-            raise ValueError("Unexpected tag during publication")
+        if release["tag_name"] != tag or not release["draft"]:
+            raise ValueError("Unexpected draft")
+        ensure_tag(tag, sha)
         release = upload(release, folder, records)
     marker = check_owner(release, sha)
-    if tag_target(tag) != sha:
-        raise ValueError("Missing or unexpected public tag")
+    confirm_tag(tag, sha)
     links, records = anonymous(release, version)
     if any(not r["draft"] and re.fullmatch("v" + VERSION, r["tag_name"]) and
            parse_version(r["tag_name"][1:]) > parse_version(version) for r in pages("releases")):

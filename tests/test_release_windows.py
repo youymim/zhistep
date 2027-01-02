@@ -147,9 +147,10 @@ class WindowsRelease(unittest.TestCase):
         self.api.assert_not_called()
 
     def test_partial_draft_only_missing_assets(self):
-        self.api.side_effect = [None, None, self.post, self.post]
+        self.api.side_effect = [None, None, dict(self.post, draft=True), self.post]
         draft = dict(self.post, assets=self.assets[:1], draft=True)
-        release.upload(draft, self.folder, self.records)
+        with patch.object(release, "tag_target", return_value=self.head):
+            release.upload(draft, self.folder, self.records)
         self.assertEqual(self.api.call_count, 4)
         self.assertFalse(any(self.names[0] in c.args[0] for c in self.api.call_args_list))
         self.assertEqual(self.api.call_args.args[2], dict(draft=False, prerelease=True, make_latest="false"))
@@ -166,9 +167,9 @@ class WindowsRelease(unittest.TestCase):
                 release.publish(self.item, self.folder)
         self.assertEqual(self.api.call_count, 1)
         self.api.reset_mock()
-        self.api.side_effect = [draft, None, None, None, None, self.post, self.post]
+        self.api.side_effect = [draft, None, None, None, None, dict(self.post, draft=True), self.post]
         with patch.object(release, "pages", return_value=[]), \
-                patch.object(release, "tag_target", side_effect=[None, None, self.head, self.head]), \
+                patch.object(release, "tag_target", side_effect=[None, None, self.head, self.head, self.head]), \
                 patch.object(release, "anonymous", return_value=({}, self.records)), \
                 patch.object(release, "writeback") as docs:
             release.publish(self.item, self.folder)
@@ -179,6 +180,70 @@ class WindowsRelease(unittest.TestCase):
         self.assertEqual(calls[-1].args, ("releases/123", "PATCH",
                                          dict(draft=False, prerelease=True, make_latest="false")))
         docs.assert_called_once_with(self.head, "0.12.1", {}, self.records, "1")
+
+    def test_lagging_tag_and_asset_reads_do_not_repeat_writes(self):
+        draft = dict(self.post, draft=True, assets=[])
+        self.api.side_effect = [draft, None, None, None, None, dict(draft, assets=self.assets[:1]),
+                                dict(draft, assets=self.assets), self.post]
+        with (patch.object(release, "pages", return_value=[]),
+              patch.object(release, "tag_target", side_effect=[None]*4 + [self.head]*3),
+              patch.object(release.time, "sleep") as wait,
+              patch.object(release, "anonymous", return_value=({}, self.records)),
+              patch.object(release, "writeback") as docs):
+            release.publish(self.item, self.folder)
+        urls = [c.args[0] for c in self.api.call_args_list]
+        self.assertEqual(urls.count("git/refs"), 1)
+        self.assertEqual(sum("assets?" in path for path in urls), 3)
+        self.assertEqual(wait.call_count, 3)
+        docs.assert_called_once()
+
+    def test_tag_absent_or_conflicting_after_creation_never_uploads(self):
+        for found in (None, "b"*40):
+            self.api.reset_mock()
+            self.api.side_effect = [dict(self.post, draft=True, assets=[]), None]
+            with (patch.object(release, "pages", return_value=[]),
+                  patch.object(release, "tag_target", side_effect=[None, None] + [found]*10),
+                  patch.object(release.time, "sleep") as wait,
+                  self.assertRaisesRegex(ValueError, "tag")):
+                release.publish(self.item, self.folder)
+            self.assertEqual(self.api.call_count, 2)
+            if found:
+                wait.assert_not_called()
+            else:
+                self.assertTrue(1 <= wait.call_count <= 5)
+
+    def test_uncertain_create_result_is_read_back_without_second_post(self):
+        for problem in (TimeoutError(), release.HTTPError("test", 422, "", {}, None)):
+            self.api.reset_mock()
+            self.api.side_effect = [problem]
+            with (patch.object(release, "tag_target", side_effect=[None, TimeoutError(), self.head]),
+                  patch.object(release.time, "sleep") as wait):
+                release.ensure_tag("v0.12.1", self.head)
+            self.assertEqual(self.api.call_count, 1)
+            wait.assert_called_once()
+        self.api.side_effect = [release.HTTPError("test", 403, "", {}, None)]
+        with patch.object(release, "tag_target", return_value=None), self.assertRaises(release.HTTPError):
+            release.ensure_tag("v0.12.1", self.head)
+
+    def test_missing_assets_time_out_without_reupload_and_bad_digest_fails_fast(self):
+        draft = dict(self.post, draft=True)
+        for asset, retry in [(self.assets[0], True), (dict(self.assets[0], digest="sha256:bad"), False)]:
+            self.api.reset_mock()
+            self.api.side_effect = [dict(draft, assets=[asset])]*6
+            with patch.object(release.time, "sleep") as wait, self.assertRaises(ValueError):
+                release.upload(draft, self.folder, self.records)
+            self.assertEqual(wait.call_count, 4 if retry else 0)
+            self.assertTrue(all(c.args == ("releases/123",) for c in self.api.call_args_list))
+
+    def test_revalidate_tag_and_draft_before_publication(self):
+        draft = dict(self.post, draft=True)
+        for post, tag in [(draft, "b"*40), (dict(draft, target_commitish="c"*40), self.head),
+                          (dict(draft, tag_name="v0.12.2"), self.head)]:
+            self.api.reset_mock()
+            self.api.side_effect = [post]
+            with patch.object(release, "tag_target", return_value=tag), self.assertRaises(ValueError):
+                release.upload(draft, self.folder, self.records)
+            self.assertEqual(self.api.call_count, 1)
 
     def test_anonymous_verification_and_mismatch(self):
         def download(url, timeout):

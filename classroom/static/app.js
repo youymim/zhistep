@@ -21,7 +21,7 @@ import { installBooks } from "./books.js";
 import * as teacher from "./teacher.js";
 import { guidedPreview, settings, setup, question, meter, reviewPack, conversationPack, redact } from "./study.js";
 
-import { planningUI } from "./plan-actions.js";
+import { planningUI, todayMinutes } from "./plan-actions.js";
 import { studyClock } from "./study-clock.js";
 import { roadmapView, confirmMap, quote, priceLine, analysisDetail } from "./roadmap.js";
 
@@ -163,7 +163,7 @@ function draw(resume=false) {
     timedStep = next;
     if (next) clock.enter({target:run.id, last:waitingForUnit ? run.number : Math.max(0, run.number - 1)}, run.remaining);
   }
-  app.innerHTML = run.provider === "deepseek" ? teacher.classroom(run) : lesson(run);
+  app.innerHTML = run.provider === "deepseek" ? teacher.classroom(run,dashboard) : lesson(run);
   if (run.provider === "deepseek") {
     document.body.classList.toggle("large", localStorage.getItem("zhistep-size")==="large");
     restorePosition("run",run,resume);
@@ -424,6 +424,11 @@ async function execute(cmd) {
     }
     const updated = await api("run/" + result.id);
     if (visit !== page) return;
+    if (updated.finished && updated.provider === "deepseek") {
+      const latest = await api("home");
+      if (visit !== page) return;
+      dashboard = latest;
+    }
     run = updated;
     if (location.hash !== "#run/" + run.id) return navigate("run/" + run.id);
     draw(["note","preference","resume","revoke","grant"].includes(cmd.action));
@@ -545,6 +550,25 @@ async function interact(action, text="", fields={}) {
   }
 }
 
+async function setClassTime(minutes) {
+  if (minutes > 1440) return alertUser("请输入 0 到 1440 之间的分钟数。");
+  const visit = page, field = $("#draft");
+  const state = await api("home");
+  if (page !== visit) return;
+  await api("action", command("today",{revision:state.planRevision,text:JSON.stringify({minutes})}));
+  if (page !== visit) return;
+  field.value = "";
+  await flush();
+  if (page !== visit) return;
+  await clock.stop();
+  const latest = await api("run/"+run.id);
+  if (page !== visit) return;
+  run = latest;
+  timedStep = null;
+  draw(true);
+  alertUser(`今天按 ${minutes} 分钟推荐。可以随时继续上课，原题和进度都保留。`);
+}
+
 async function act(action, value) {
   if (Object.hasOwn(planning.actions, action))
     return planning.actions[action](value, dashboard, source);
@@ -653,9 +677,9 @@ async function act(action, value) {
     case "continueSection": {
       const visit = page;
       const next = action === "fromBookmark" ? source.bookmark :
-        action === "continueSection" && (run || dashboard.continuation);
+        action === "continueSection" && dashboard.continuation;
       const request = next
-        ? {target:next.sourceId, first:next.guide.last + 1, last:next.guide.end}
+        ? {target:next.sourceId, first:next.guide.last + 1, last:next.guide.end, continueBook:Boolean(next.appended)}
         : {target:source.id, first:$("#first").valueAsNumber, last:$("#last").valueAsNumber};
       const state = await api("home");
       if (visit !== page) return;
@@ -664,7 +688,7 @@ async function act(action, value) {
 
       const section = await api("action", command("previewLesson", request));
       if (visit !== page) return;
-      pendingSection = request;
+      pendingSection = {...request, bookStart:Boolean(section.bookStart)};
       return guidedPreview(section, state.prices);
     }
     case "startSection": {
@@ -685,9 +709,12 @@ async function act(action, value) {
       return interact("grant","",{consent:true});
     case "proceed":
       return interact(run.followup);
-    case "speak":
+    case "speak": {
+      const minutes = todayMinutes($("#draft").value,true);
+      if (minutes !== null) return setClassTime(minutes);
       if (!$("#draft").value.trim()) return alertUser("请先写下想说的话。");
       return interact("speak",$("#draft").value);
+    }
     case "aside":
     case "resumeTask":
     case "discardAnswer":

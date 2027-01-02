@@ -1,4 +1,4 @@
-import { escape as e, button as b, icon, modal } from "./ui.js";
+import { escape as e, button as b, icon, modal, nextLesson } from "./ui.js";
 import { corner, outline } from "./study.js";
 
 function rich(value) {
@@ -65,7 +65,7 @@ export function learning(r, compact=false) {
   </div>`;
 }
 
-export function classroom(r) {
+export function classroom(r, dashboard) {
   const last = r.usage.calls.at(-1);
   const expected = {plan:["plan"],extend:["plan"],beginGuided:["lesson"],advance:["lesson"],
     assess:["grade"],verify:["grade","review"]};
@@ -75,10 +75,13 @@ export function classroom(r) {
   let body = transcript(r) + lecture(r,r.transcript.length);
   let controls = "";
   if (r.finished) {
+    const next = dashboard && nextLesson(dashboard);
     body += `<section class="closing"><h2>本课小结</h2>
       <p>${first && !r.talks.length ? "本节以背景知识为主，先不出题。" : "这次学到这里。可以回看刚才的对话，或查看记录与后续复习。"}</p>
       ${learning(r,true)}
       ${r.held.length ? "<p>资料待补 · "+e(r.held.join("、"))+"</p>" : ""}
+      ${next ? `<div class="saved"><small>${e(next.source)}</small><strong>${e(next.title)}</strong>
+        <p>${e(next.note)}</p>${b(next.action,next.label,"primary","arrow",next.value)}</div>` : ""}
       ${b("progress","查看记录","outline")}${b("calendar","查看学习计划")}${b("home","返回首页")}</section>`;
   } else if (r.paused) {
     controls = `<p>已暂停 · 进度保存在本机</p>${b("resume","恢复学习","primary")}`;

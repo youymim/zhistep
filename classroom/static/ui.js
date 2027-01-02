@@ -56,24 +56,44 @@ export function help(info) {
   );
 }
 
-export function home(data) {
+export function nextLesson(data) {
   const current = data.runs.find(r => !r.finished);
+  if (current) return {
+    source:"上次的课堂", title:current.name, action:"open", label:"继续上课", value:current.id,
+    note:current.state === "planning" ? "上次停在备课，继续时会保留已选好的目标。" :
+      current.state === "pending" ? "有一道题还在核对，原答和进度已保留。" :
+      `上次学到「${current.title}」，可以接着说。`
+  };
+  const route = data.roadmap, step = route?.next, row = route?.recommended;
+  const task = data.today.tasks[0];
+  const mark = data.continuation;
+  if (step && row && step.chapter === row.id && !route.stale && (step.kind === "review" || task?.kind !== "复测"))
+    return {source:"求职路线 · "+row.course, title:row.title, action:"routeNext",
+      label:step.kind === "review" ? "换个场景独立练习" : "继续求职路线", note:step.why};
+  if (task?.kind === "复测") return {source:"今日复测 · "+task.course, title:task.title,
+    action:"continue", label:"开始今日复测", note:task.why};
+  if (mark?.guide.more) return {source:mark.appended ? "教材有新内容" : "上次的书签",
+    title:mark.name, action:"continueSection", label:"从第 "+(mark.guide.last+1)+" 段继续",
+    note:mark.appended ? "已保存新增正文。先核对新范围，确认后再发给老师。" : "接着上次的位置学习，先核对下一节原文。"};
+  return null;
+}
+
+export function home(data) {
+  const next = nextLesson(data);
   const book = data.sources[0];
-  const note = current?.state === "planning" ? "上次停在备课，继续时会保留已选好的目标。" :
-    current?.state === "pending" ? "有一道题还在核对，原答和进度已保留。" :
-    current ? `上次学到「${escape(current.title)}」，可以接着说。` :
-    book ? "老师会先选一段合适的内容。你可以随时打断、追问，或让老师换个例子。" :
+  const note = next ? escape(next.note) : book ?
+    "老师会先选一段合适的内容。你可以随时打断、追问，或让老师换个例子。" :
     "带上你的教材，让老师从一个具体问题讲起。";
-  const start = current ? button("open","继续上课","primary continue","arrow",current.id) :
+  const start = next ? button(next.action,next.label,"primary continue","arrow",next.value) :
     book ? button("bookStudy","开始上课","primary continue","arrow",book.id) :
     button("chooseFile","导入教材","primary continue","file");
   const day = data.today;
   return `<div class="welcome"><h1>学一点，<span>练一步<svg aria-hidden="true" viewBox="0 0 120 12"><path d="M3 10Q49 -2 117 6" stroke="#ffbc37" stroke-width="5" fill="none" stroke-linecap="round"/></svg></span>。</h1></div>
   <section class="hero"><div class="hero-copy">
-    <span class="kicker">${icon("book")} ${current ? "上次的课堂" : book ? "最近的教材" : "自由学习"}</span>
-    <h2>${escape(current?.name || book?.name || "今天想学什么？")}</h2>
+    <span class="kicker">${icon("book")} ${next ? escape(next.source) : book ? "最近的教材" : "自由学习"}</span>
+    <h2>${escape(next?.title || book?.name || "今天想学什么？")}</h2>
     <p class="step">${note}</p>
-    <div class="actions">${start}${current || book ? "" : button("start","试一节 Python 课","outline","","python")}</div>
+    <div class="actions">${start}${next || book ? "" : button("start","试一节 Python 课","outline","","python")}</div>
   </div></section>
   <div class="entries">
   ${entry("library", "notes", "资料库", "导入教材，阅读原文与定位出处")}
@@ -142,7 +162,7 @@ export function preview(source) {
  <div class="line"><h1>${escape(source.name)} · v${source.version}</h1>${button("deleteSource", "删除", "danger", "trash", source.id)}</div>
  <div class="actions">${button("roadmap","多门课一起规划","outline","layers")}${button("library","再导入一门课","link","file")}</div>
  ${mark?.resume ? button("resumeSection","回到未完成的课堂","row","book") :
-   mark?.guide.more ? button("fromBookmark","从第 " + (mark.guide.last + 1) + " 段继续下一节","row","arrow") : ""}
+   mark?.guide.more ? button("fromBookmark",(mark.appended ? "新增正文 · 确认范围后从第 " : "从第 ") + (mark.guide.last + 1) + " 段继续下一节","row","arrow") : ""}
  <section class="guided-intro">
    <div><strong>跟着教材，边讲边练</strong>
    <p>共 ${source.spans.length} 段。根据正文选起点，保留你的提问和进度。</p></div>

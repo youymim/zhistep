@@ -124,6 +124,28 @@ def excerpts(source, cmd):
     return sources
 
 
+def appended_guide(run, source):
+    """Offer a local preview only. The old guide, frozen excerpts and grant never change."""
+    guide = run["guide"]
+    spans = source["spans"]
+    end = len(spans)
+    if (source["first"] != 1 or source["last"] != end or source["id"] != run["sourceId"]
+            or any(s.get("version") != source["version"] for s in run["sources"])
+            or not 1 <= guide["last"] <= guide["end"] == run["bookThrough"] < end):
+        return None
+    # After a jump the last span read may precede the original limit. Only orphan
+    # headings can be carried forward, never mark skipped material as completed.
+    if any(s["kind"] != "heading" for s in spans[guide["last"]:guide["end"]]):
+        return None
+    for span in spans[guide["end"]:]:
+        if span["kind"] == "unclosed":
+            end = span["number"] - 1
+            break
+    if not any(s["kind"] != "heading" for s in spans[guide["end"]:end]):
+        return None
+    return guide | dict(end=end, more=True)
+
+
 def prepare(source, cmd):
     guide = None
     if cmd.guided:

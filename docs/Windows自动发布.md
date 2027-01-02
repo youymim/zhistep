@@ -7,6 +7,9 @@
 
 ## 运行和恢复
 
+- 开发机先装好 Python 3.12 项目环境和浏览器测试依赖。通过 `python scripts/push.py` 推送 main 时，脚本比较实际远端提交与本地待推送提交。应用更新必须先通过依赖、协议、全量单测和授课、浏览器、引导、计划、导入、求职路线六组源码回归。推送前再次核对工作区和远端提交，纯文档更新跳过应用回归。直接使用 Git 或其他客户端不会执行本机脚本，远端仍运行完整工作流。
+- 标签创建仅写一次。标签暂时不可见，或附件尚未全部列出时，按 1、2、4、8 秒间隔重新读取。读到不同提交、异常附件或校验不符时停止。公开前再次验证原草稿、构建来源、标签和三个附件。超出等待时间先核查远端状态，确认身份一致后可重跑失败作业。
+
 - [工作流](../.github/workflows/release-windows.yml) 监听 main 推送。使用 [GitHub Actions 的多项等待队列](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) 串行处理，最多 100 项等待。以推送的完整前后 SHA 做本地差异检查。缺少起点时按 main 第一父链和已有 push 运行记录补查，并在后续推送时补查尚未处理的排队或取消记录。
 - [协调脚本](../scripts/release_windows.py) 核对标签、预发布、草稿和在途分配。版本预留文件随本次运行保存，公开后以发布说明中的完整提交和构建记录恢复映射。源码基准在 [classroom/version.py](../classroom/version.py)。不要移动历史标签或覆盖附件。
 - 演练请在 Actions 选择 Windows x64 课堂体验版、main，保留 build_only 勾选。正式补跑取消勾选，recover_sha 可填 main 上需恢复的完整推送 SHA。先检查该 SHA 的原工作流状态，优先重跑失败作业。测试失败时修复代码后重新推送，切勿直接上传本机文件。

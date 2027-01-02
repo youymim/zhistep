@@ -2,6 +2,21 @@ import { $, button, modal, close } from "./ui.js";
 
 import { calendar, createPoint, editPoint, focusCard, quickTime, values } from "./planner.js";
 
+// Match only explicit scheduling requests in class. An answer such as "十分钟" is still an answer.
+export function todayMinutes(value, classroom=false) {
+  const text = value.trim().replace(/\s+/g,"").replace(/[!！。]$/,"");
+  const result = classroom
+    ? text.match(/^(?:我)?今天(?:我)?(?:只想学|只学|想学|只能学|只有|还剩)([0-9零一二两三四五六七八九十]+)分钟$/)
+    : text.match(/^(?:今天)?(?:只有|有|还剩|只想学|只学)?([0-9零一二两三四五六七八九十]+)(?:分钟)?$/);
+  if (!result) return null;
+  const raw = result[1].replace("两","二");
+  if (/^\d+$/.test(raw)) return Number(raw);
+  const digit = ch => "零一二三四五六七八九".indexOf(ch);
+  if (raw.length === 1 && raw !== "十") return digit(raw);
+  const pair = raw.match(/^([一二三四五六七八九]?)十([一二三四五六七八九]?)$/);
+  return pair ? (pair[1] ? digit(pair[1]) : 1)*10 + digit(pair[2]) : null;
+}
+
 export function planningUI({ app, api, navigate, command, execute, clock, alertUser }) {
   let plan, defaults, focus, tab;
   const lookup = id => plan.points.find(p => p.id === id);
@@ -71,10 +86,10 @@ export function planningUI({ app, api, navigate, command, execute, clock, alertU
     quickTime: (_, dashboard) => quickTime(dashboard),
     presetTime: n => { $("#available").value = n; },
     async saveToday(_, dashboard) {
-      const result = $("#available").value.match(/^\s*(?:今天)?(?:只有|有|还剩)?\s*(\d+)\s*(?:分钟)?\s*$/);
-      if (!result) return alertUser("请输入分钟数，例如「今天只有 15 分钟」。");
+      const minutes = todayMinutes($("#available").value);
+      if (minutes === null || minutes > 1440) return alertUser("请输入今天可用的分钟数，例如「今天只有 15 分钟」。");
       plan = { revision:dashboard.planRevision };
-      return save("today", "", {minutes: Number(result[1])}, "home");
+      return save("today", "", {minutes}, "home");
     },
     async continue(_, dashboard) {
       const t = dashboard.today.tasks[0];

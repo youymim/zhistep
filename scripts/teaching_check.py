@@ -12,6 +12,7 @@ from browser_check import fit, press
 from desktop_check import ORIGIN, SHIM
 from opening_check import ROOT, exercise as opening
 from test_teaching import BOOK, COPY, CORRECT, DRAFT, PRIVATE, SHOP, Teacher
+from test_continuation import Continuation
 from classroom import desktop, providers, server
 
 
@@ -67,6 +68,12 @@ def exercise(browser):
         expect(draft).to_have_value(DRAFT)
         press(page, "插话")
         expect(draft).to_have_value("")
+        draft.fill("今天只想学十分钟。")
+        press(page, "发送")
+        expect(page.locator("#notice")).to_contain_text("今天按 10 分钟推荐")
+        expect(draft).to_have_value("")
+        assert server.home()["today"]["capacity"] == 10 and len(classroom.calls) == 2
+        assert server.classroom(server.home()["runs"][0]["id"])["draft"] == DRAFT
         say("换个例子", SHOP)
         say("刚才谁是 b", "拿到同一链接的第二个人")
         say("讲浅点，暂时不出题", "两人一起看同一张纸。")
@@ -116,6 +123,44 @@ def exercise(browser):
         page.close()
 
 
+def appended_book(browser):
+    # Real local book batches. The browser must not submit new pages on load or cancellation.
+    with patch.object(providers, "configured", return_value=True):
+        fixture = Continuation()
+        page = browser.new_page()
+        try:
+            fixture.setUp()
+            first = fixture.start()
+            fixture.finish(first)
+            fixture.append()
+            fixture.append()
+            page.set_default_timeout(7000)
+
+            def serve(route):
+                assert route.request.url.startswith(ORIGIN + "/")
+                path = route.request.url.removeprefix(ORIGIN + "/").removeprefix("static/")
+                route.fulfill(path=ROOT / "classroom/static" / path)
+
+            page.route("**/*", serve)
+            page.add_init_script(SHIM)
+            page.expose_function("rpc", lambda data: desktop.response(json.dumps(data)))
+            page.goto(ORIGIN + "/index.html#run/" + first)
+            press(page, "从第 7 段继续")
+            expect(page.locator("dialog")).to_contain_text("原课堂授权保持不变")
+            press(page, "取消")
+            press(page, "返回首页")
+            press(page, "从第 7 段继续")
+            expect(page.locator("dialog")).to_contain_text("第 7–18 段")
+            assert fixture.requests == [[f"P{i}" for i in range(1, 7)]]
+            press(page, "确认发送并上课")
+            expect(page.locator("main")).to_contain_text("本课小结")
+            assert fixture.requests[1:] == [[f"P{i}" for i in range(j, j+6)] for j in (7, 13)]
+            assert server.classroom(first)["scope"]["end"] == 6
+        finally:
+            page.close()
+            fixture.doCleanups()
+
+
 if __name__ == "__main__":
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH") or shutil.which("chromium"))
@@ -127,6 +172,8 @@ if __name__ == "__main__":
                   patch.object(providers, "HTTPSConnection", side_effect=AssertionError("network"))):
                 exercise(browser)
                 print("PASS conversation, saved interruption, targeted feedback, next section and restart")
+            appended_book(browser)
+            print("PASS late book batches: closing, home, cancellation and separate authorization")
             with patch.dict(os.environ, AI_PROVIDER="offline", DEEPSEEK_API_KEY=""):
                 for legacy in (False, True):
                     with (tempfile.TemporaryDirectory() as tmp,

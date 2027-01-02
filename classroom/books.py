@@ -390,7 +390,8 @@ def _save_batch(db, job, text, spans):
     encoded = json.dumps(previous, ensure_ascii=False, separators=(",", ":"))
     if row:
         # Only extend the default range. A saved narrowing remains scoped to the chosen spans.
-        last = len(previous) if row[1] == 1 and row[2] == job["count"] else row[2]
+        auto = not job.get("manualRange") and row[1] == 1 and row[2] == job["count"]
+        last = len(previous) if auto else row[2]
         db.execute("UPDATE sources SET original=original||?,spans=?,last=? WHERE id=?",
                    (join+text, encoded, last, key))
         if text:
@@ -423,6 +424,11 @@ def _batch(db, key, cursor):
             require(current, "导入任务已删除。")
             if current["state"] != "pending" or current["cursor"] != cursor:
                 return current
+            # A selection saved while text was being extracted wins, even when
+            # it happened to cover every span available at that instant.
+            for field in ("manualRange", "previewEnd"):
+                if field in current:
+                    job[field] = current[field]
             if text:
                 _save_batch(db, job, text, spans)
             job["batches"] += 1

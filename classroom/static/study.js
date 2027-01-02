@@ -40,10 +40,11 @@ export function settings({ configured, prices, model }, message = "", after = ""
   $("dialog").addEventListener("close", () => { field.value = ""; }, {once: true});
 }
 
-export function guidedPreview({ guide, name, sources, route, scope }, prices) {
+export function guidedPreview({ guide, name, sources, route, scope, appended }, prices) {
   const first = scope?.first ?? guide?.first, end = scope?.end ?? guide?.end;
   const range = scope?.selected?.map(n => "P"+n).join("、") || `第 ${first}–${end} 段`;
   modal("允许 DeepSeek 用这份资料上课？", `<p><b>${escape(name)}</b> · ${escape(range)}</p>
+    ${appended ? "<p>这些内容在上次开课后才导入。本次单独确认新增范围，原课堂授权保持不变。</p>" : ""}
     <p>每次只发送本课所需的片段、标题和页序，以及相关目标、近期对话、偏好、作答与判定依据，用于讲解、出题、批改、答疑和复核。不会发送原文件。全文分析单独确认。${scope ? "恢复授权也包含此前在这个范围内的课堂记录。" : ""}</p>
     <p>使用 deepseek-flash，按实际用量收费。可随时暂停，或在课堂「更多」撤回授权。已经发送的请求可能计费。</p>
     ${routeNote(route)}
