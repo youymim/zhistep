@@ -11,7 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 from browser_check import fit, press
 from desktop_check import ORIGIN, SHIM
 from opening_check import ROOT, exercise as opening
-from test_teaching import BOOK, COPY, CORRECT, DRAFT, PRIVATE, SHOP, Teacher
+from test_teaching import BOOK, COPY, CORRECT, DRAFT, PRIVATE, SHOP, Teacher, Teaching
 from test_continuation import Continuation
 from classroom import desktop, providers, server
 
@@ -196,6 +196,74 @@ def mixed_and_review(browser):
             page.close()
 
 
+def deferred_reviews(browser):
+    """The second exercise can be pending while the student is discussing the first."""
+    fixture = Teaching()
+    page = browser.new_page()
+    draft = page.locator("#draft")
+    drafts = ["第一题这里是共用", "第二题这里是重新绑定"]
+    clock_steps = []
+
+    def rpc(data):
+        if (data.get("cmd") or {}).get("action") == "clock":
+            clock_steps.append(data["cmd"]["last"])
+        return desktop.response(json.dumps(data))
+
+    def serve(route):
+        assert route.request.url.startswith(ORIGIN + "/")
+        path = route.request.url.removeprefix(ORIGIN + "/").removeprefix("static/")
+        route.fulfill(path=ROOT / "classroom/static" / path)
+
+    try:
+        fixture.setUp()
+        fixture.answer(CORRECT)
+        fixture.move("extend")
+        fixture.move("advance")
+        fixture.answer(COPY)
+        page.set_default_timeout(8000)
+        page.route("**/*", serve)
+        page.add_init_script(SHIM)
+        page.expose_function("rpc", rpc)
+        page.goto(ORIGIN + "/index.html#run/" + fixture.uid)
+        for i in (1, 0):
+            if i == 1:
+                draft.fill("我觉得你判错了")
+                press(page, "发送")
+            else:
+                page.locator('#exercise-0 [data-do="challenge"]').click()
+                page.locator("#appealReason").fill("我觉得你判错了")
+                press(page, "冻结判定并复核")
+            expect(page.locator('[data-do="defer"]')).to_be_visible()
+            expect(page.locator(f"#exercise-{i}").get_by_text("我觉得你判错了", exact=True)).to_have_count(1)
+            expect(draft).to_have_value("")
+            draft.fill(drafts[i])
+            press(page, "先放着")
+            expect(page.locator(".closing")).to_be_visible()
+        before = len(fixture.teacher.calls)
+        for i in (0, 1):
+            page.locator(f'#exercise-{i} [data-do="resumeReview"]').click()
+            expect(draft).to_have_value(drafts[i])
+            clock_steps.clear()
+            draft.fill(drafts[i] + "，待核对")
+            press(page, "暂停")
+            press(page, "继续上课")
+            expect(draft).to_have_value(drafts[i] + "，待核对")
+            assert clock_steps and set(clock_steps) == {i}, (i, clock_steps)
+            press(page, "先放着")
+            expect(page.locator(".closing")).to_be_visible()
+        assert len(fixture.teacher.calls) == before
+        assert all(text not in str(fixture.teacher.calls) for text in drafts)
+        press(page, "查看记录")
+        press(page, "导出课堂片段")
+        for i in (1, 2):
+            excerpt = page.locator(f'.pack:has(input[value="练习 {i}"]) textarea').input_value()
+            assert excerpt.count("我觉得你判错了") == 1
+            assert all(text not in excerpt for text in drafts)
+    finally:
+        page.close()
+        fixture.doCleanups()
+
+
 def appended_book(browser):
     # Real local book batches. The browser must not submit new pages on load or cancellation.
     with patch.object(providers, "configured", return_value=True):
@@ -247,6 +315,9 @@ if __name__ == "__main__":
                 print("PASS conversation, saved interruption, targeted feedback, next section and restart")
             mixed_and_review(browser)
             print("PASS mixed reply and independent recovery of answer, interruption and previous-review drafts")
+            with patch.object(providers, "configured", return_value=True):
+                deferred_reviews(browser)
+            print("PASS reopen two deferred reviews with separate drafts and no new requests")
             appended_book(browser)
             print("PASS late book batches: closing, home, cancellation and separate authorization")
             with patch.dict(os.environ, AI_PROVIDER="offline", DEEPSEEK_API_KEY=""):

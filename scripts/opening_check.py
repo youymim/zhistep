@@ -89,9 +89,26 @@ def exercise(browser, conn, legacy):
     page.locator("#filename").fill("网络连接.md")
     page.locator("#material").fill(BOOK)
     press(page, "保存并预览")
-    page.locator('#P15 [data-do="onlySpan"]').click()
+    if legacy:
+        page.locator('#P15 [data-do="onlySpan"]').click()
+    else:
+        # In a background or occluded window a paint can be delayed. The
+        # new selection must accept clicks as soon as its controls are enabled.
+        page.locator('#P15 [data-do="onlySpan"]').wait_for()
+        page.evaluate("""() => {
+          const frame = window.requestAnimationFrame.bind(window), held = [];
+          window.requestAnimationFrame = fn => held.push(fn);
+          window.paint = () => { window.requestAnimationFrame = frame; held.forEach(fn => frame(fn)); };
+          document.querySelector('#P15 [data-do=onlySpan]').click();
+        }""")
+        try:
+            page.wait_for_function("document.querySelector('#first')?.value === '15'", polling=20)
+            page.evaluate("document.querySelector('[data-do=autoStudy]').click()")
+        finally:
+            page.evaluate("window.paint()")
     expect(page.locator("#first")).to_have_value("15")
-    press(page, "开始上课")
+    if legacy:
+        press(page, "开始上课")
     expect(page.locator("dialog")).to_contain_text("15–15")
     press(page, "确认发送并上课")
     expect(page.locator("main")).to_contain_text("第一道题还没生成成功")

@@ -12,6 +12,7 @@ from zipfile import ZipFile
 from release_files import check_files, digest, filenames
 from upgrade_check import exercise
 from native_check import check
+from native_opening_check import check as check_opening
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "build/windows/ZhiStep"
@@ -94,6 +95,7 @@ def verify(output, version, commit, folder, install):
         if info.strip() != version + "+" + commit:
             raise ValueError("EXE version does not match payload")
         check(folder / channel, app)
+        check_opening(folder / channel / "opening", app)
     upgrade_from_source(folder, installed)
     uninstall = installed / "Uninstall.exe"
     subprocess.run(f'"{uninstall}" /S /ISOLATED _?={installed}', check=True, timeout=60)

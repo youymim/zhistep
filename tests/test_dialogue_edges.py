@@ -167,6 +167,119 @@ class DialogueEdges(unittest.TestCase):
         self.move("defer")
         self.assertEqual(self.view()["followup"], "finish")
 
+    def test_pending_dialogue_keeps_the_disputed_attempt_but_not_the_new_section(self):
+        self.answer(lesson.CORRECT)
+        self.move("extend")
+        self.move("advance")
+        self.answer(lesson.INDEX)
+        self.say("换个例子")
+        self.move("draft", lesson.DRAFT)
+        self.move("challenge", "我觉得你判错了", first=0)
+        self.move("verify")
+        frozen = self.view()
+        self.move("asideDraft", "这是还没发送的异议草稿")
+        self.say("刚才为什么换成 9")
+        self.say("是那个吗")
+        action, data = self.teacher.calls[-1]
+        self.assertEqual(action, "turn")
+        self.assertIn(lesson.CORRECT, str(data))
+        self.assertIn("对象的变化判断正确", str(data))
+        self.assertIn("我觉得你判错了", str(data))
+        self.assertIn("核对第一项", str(data))
+        self.assertIn("刚才为什么换成 9", str(data["recent"]))
+        self.assertIn("赋值表达式右侧", str(data["recent"]))
+        self.assertEqual([s["id"] for s in data["sources"]], ["P2"])
+        self.assertEqual([r["step"] for r in data["reviewable"]], [1])
+        for unrelated in (lesson.INDEX, lesson.SHOP, "重新绑定", "核对下标对应的位置", "还没发送",
+                          lesson.PRIVATE, "准确判断对象的状态", "画出两条箭头"):
+            self.assertNotIn(unrelated, str(data))
+        self.assertEqual(self.view()["learning"], frozen["learning"])
+        self.assertEqual(self.view()["evidence"][0]["tags"], frozen["evidence"][0]["tags"])
+        self.assertEqual(self.view()["evidence"][1], frozen["evidence"][1])
+        self.say("先放着")
+        self.assertEqual(self.view()["draft"], lesson.DRAFT)
+        self.assertIsNone(self.view()["reviewingStep"])
+
+    def test_frozen_dialogue_uses_correction_and_keeps_clarifications_out_of_blind_grade(self):
+        self.teacher.misgrade = True
+        self.answer(lesson.CORRECT)
+        self.teacher.misgrade = False
+        self.say("我觉得你判错了")
+        self.move("verify")
+        self.assertEqual(self.view()["state"], "passed")
+        self.move("challenge", "我觉得你判错了", first=0)
+        self.move("verify")
+        self.say("刚才为什么换成 9")
+        data = self.teacher.calls[-1][1]
+        self.assertIn("对象的变化判断正确", str(data))
+        self.assertNotIn("核对赋值前后的对象数量", str(data))
+        with self.response(action="dispute", reply="我会重新核对。", review_step=1):
+            self.say("我原答中已写出首项。")
+        self.assertEqual(self.view()["followup"], "verify")
+        original = self.teacher.respond
+
+        def again(action, values):
+            if action == "review":
+                self.assertIn("我原答中已写出首项。", values["objection"])
+                return dict(decision="pending", reason="需要澄清。", repair="请说明下标。", source_ids=["P2"])
+            return original(action, values)
+
+        with patch.object(self.teacher, "respond", side_effect=again):
+            self.move("verify")
+        grade, review = self.teacher.calls[-2:]
+        self.assertEqual(grade[0], "grade")
+        self.assertEqual(set(grade[1]), {"sources", "item", "answer"})
+        self.assertEqual(grade[1]["answer"], lesson.CORRECT)
+        self.assertNotIn("赋值表达式右侧", str(review))
+        self.say("是那个吗")
+        self.assertIn("我原答中已写出首项。", str(self.teacher.calls[-1]))
+        self.move("resolveReview", first=0, choice="retain")
+        self.assertIn("本次独立完成", self.view()["evidence"][0]["tags"])
+        self.move("extend")
+        self.assertNotIn("赋值表达式右侧", str(self.teacher.calls[-1]))
+
+    def test_dispute_keeps_complete_recent_objections_without_replaying_the_solution(self):
+        self.answer(lesson.COPY)
+        self.say("换个例子")
+        self.answer(lesson.INDEX)
+        self.move("draft", lesson.DRAFT)
+        self.move("solution")
+        self.move("extend")
+        self.move("advance")
+        first = "请核对" * 1000 + "，尤其是第二次作答。"
+        additions = ["早期的补充", "请看原答", "请看下标", "我的理由" * 500 + "，条件是从零开始。"]
+        original = self.teacher.respond
+
+        def pending(action, values):
+            if action == "review":
+                return dict(decision="pending", reason=lesson.PRIVATE, repair="请说明下标。", source_ids=["P2"])
+            if action == "turn" and values["student"] in additions:
+                return dict(action="dispute", reply="我会重新核对。", review_step=1, source_ids=["P2"])
+            return original(action, values)
+
+        with patch.object(self.teacher, "respond", side_effect=pending):
+            self.move("challenge", first, first=0)
+            self.move("verify")
+            for text in additions:
+                self.say(text)
+                self.move("verify")
+            self.say("是那个吗")
+        review = self.teacher.calls[-2][1]["objection"]
+        self.assertTrue(review.startswith(first))
+        self.assertTrue(review.endswith(additions[-1]))
+        self.assertNotIn(additions[0], review)
+        data = self.teacher.calls[-1][1]
+        record = data["frozen_review"]
+        self.assertEqual((record["attempt"], record["answer"]), (2, lesson.INDEX))
+        self.assertEqual(record["objection"], first)
+        self.assertEqual(record["additions"], additions[-3:])
+        self.assertEqual(record["omitted"], 1)
+        for excluded in (additions[0], lesson.COPY, lesson.PRIVATE, lesson.DRAFT.splitlines()[0]):
+            self.assertNotIn(excluded, str(data))
+        self.assertEqual(str(data).count(additions[-1]), 1)
+        self.assertIn("我会重新核对", str(data["recent"]))
+        self.assertIn("用过帮助", self.view()["evidence"][0]["tags"])
+
     def test_review_reference_must_point_to_an_actual_previous_attempt(self):
         self.answer(lesson.CORRECT)
         self.move("extend")

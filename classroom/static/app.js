@@ -159,11 +159,12 @@ if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
 function draw(resume=false) {
   const waitingForUnit = run.state === "awaitLesson";
-  const next = run.finished || run.paused ? null : run.id + "/" + run.number + (waitingForUnit ? "/prepare" : "");
+  const exercise = run.reviewingStep || run.number;
+  const next = run.finished || run.paused ? null : run.id + "/" + exercise + (waitingForUnit ? "/prepare" : "");
   if (timedStep !== next) {
     clock.stop();
     timedStep = next;
-    if (next) clock.enter({target:run.id, last:waitingForUnit ? run.number : Math.max(0, run.number - 1)}, run.remaining);
+    if (next) clock.enter({target:run.id, last:waitingForUnit ? run.number : Math.max(0, exercise - 1)}, run.remaining);
   }
   app.innerHTML = run.provider === "deepseek" ? teacher.classroom(run,dashboard) : lesson(run);
   if (run.provider === "deepseek") {
@@ -276,10 +277,10 @@ async function route() {
 }
 function draftCommand() {
   const field = $("#draft") || $("#objection");
-  const aside = run?.aside && run.state !== "pending";
-  const saved = run?.reading ? run.readDraft : aside ? run.asideDraft : run?.state === "pending" ? run.objectionDraft : run?.draft;
-  if (field && run && field.value !== saved)
-    return command(run.reading ? "readDraft" : aside ? "asideDraft" : "draft", {
+  if (!field || !run) return;
+  const slot = teacher.draftSlot(run);
+  if (field.value !== run[slot])
+    return command(slot === "objectionDraft" ? "draft" : slot, {
       target: run.id,
       revision: run.revision,
       text: field.value,
@@ -290,14 +291,11 @@ async function flush() {
   if (saving) await saving;
   const cmd = draftCommand();
   if (!cmd) return;
-  const current = run;
+  const current = run, slot = teacher.draftSlot(current);
   saving = api("action", cmd, true)
     .then(() => {
       current.revision++;
-      if (cmd.action === "readDraft") current.readDraft = cmd.text;
-      else if (cmd.action === "asideDraft") current.asideDraft = cmd.text;
-      else if (current.state === "pending") current.objectionDraft = cmd.text;
-      else current.draft = cmd.text;
+      current[slot] = cmd.text;
       if ($("#save")) $("#save").textContent = "草稿已保存";
     })
     .finally(() => {
@@ -413,13 +411,17 @@ async function execute(cmd) {
       case "importPDF":
       case "import":
         return navigate("source/" + result.id);
-      case "range":
+      case "range": {
         await route();
-        await new Promise(requestAnimationFrame);
-        document
-          .getElementById("P" + cmd.first)
-          ?.scrollIntoView({ block: "center" });
+        // A hidden WebView may postpone painting. Release the action lock
+        // immediately and scroll only if the same preview is still mounted.
+        const span = document.getElementById("P" + cmd.first);
+        requestAnimationFrame(() => {
+          if (span?.isConnected && source?.id === cmd.target && !app.inert)
+            span.scrollIntoView({ block: "center" });
+        });
         return;
+      }
       case "deleteSource":
         if (reader) clearTimeout(reader.timer);
         reader = null;
@@ -779,6 +781,8 @@ async function act(action, value) {
         ${button("challengeNow","冻结判定并复核","primary","",value)}`);
     case "challengeNow":
       return interact("challenge",$("#appealReason").value || "请重新核对我的原答。",{first:Number(value)});
+    case "resumeReview":
+      return interact("resumeReview","",{first:Number(value)});
     case "manualReview":
       return modal("人工核对", "<p>请先对照原答和出处核实。保留原判不改变受助记录，撤销则不再采用这次判定。</p>"+
         button("retainPast","确认保留","outline","",value)+button("voidPast","撤销坏题","danger","",value));

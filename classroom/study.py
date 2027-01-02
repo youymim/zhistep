@@ -389,17 +389,26 @@ def teach(run, previous, ask):
                              mode=mode, priorKeys=run.get("priorKeys", []), reviewOf=run.get("reviewOf")))
 
 
+def objection_history(events, start):
+    """Keep complete submissions, bounded by four individual input limits."""
+    additions = [e["text"] for e in events[start+1:] if e["kind"] == "异议说明"]
+    return events[start]["text"], additions[-3:], max(0, len(additions) - 3)
+
+
 def review(step, ask):
     events = step["events"]
     index = max(i for i, e in enumerate(events) if e["kind"] == "异议")
     dispute = events[index]
     answer = attempts(step)[dispute["sequence"] - 1]
-    objection = [dispute["text"]] + [e["text"] for e in events[index+1:]
-                                      if e["kind"] == "异议说明"]
+    initial, additions, omitted = objection_history(events, index)
+    objection = [initial]
+    if omitted:
+        objection.append(f"〔中间省略 {omitted} 条较早的补充说明〕")
+    objection.extend(additions)
     lesson = step["lesson"]
     frozen = dict(sources=lesson["sources"], item=lesson["item"], answer=answer["text"],
                   prior_grade={k: answer[k] for k in ("verdict", "feedback", "focus", "checks")},
-                  objection="\n".join(objection)[:4000])
+                  objection="\n".join(objection))
     blind = ask("grade", appeals.clean_input(frozen), appeals.blind_messages(frozen))
     data = appeals.review_input(frozen, blind)
     advice = ask("review", data, messages("review", data))

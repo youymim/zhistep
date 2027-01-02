@@ -187,12 +187,23 @@ export function redact(value) {
   return String(value).replace(/(?:sk-|Bearer\s+|github_pat_|gh[pousr]_)[\w.-]+|(?:[A-Z]:[\\/]|\/(?:Users|home)\/|\\\\)[^\n]*/gi, "[已遮盖]");
 }
 
+// A spoken dispute also creates a separate event that freezes the verdict.
+// Keep the complete audit trail in storage, but render the utterance only once.
+export function conversationEvents(rows) {
+  return rows.filter((row, i) => {
+    if (!["异议","异议说明"].includes(row.kind)) return true;
+    const spoken = rows[i-2], reply = rows[i-1];
+    return !(spoken?.kind === "插话" && spoken.action === "dispute" && spoken.text === row.text
+      && reply?.kind === "老师" && reply.action === "dispute");
+  });
+}
+
 export function conversationPack(r) {
   const sections = [];
   const add = (title, lines) => sections.push(`<div class="saved pack">
     <label><input type="checkbox" value="${escape(title)}"> ${escape(title)}</label>
     <textarea rows="6" aria-label="编辑${escape(title)}">${escape(redact(lines.join("\n")))}</textarea></div>`);
-  const events = rows => rows.flatMap(e => {
+  const events = rows => conversationEvents(rows).flatMap(e => {
     if (["未判定草稿","异议草稿","教师例解","稍后再看"].includes(e.kind)) return [];
     return [e.kind+" · "+e.text,...(e.verdict ? [e.verdict+" · "+e.feedback,JSON.stringify(e.checks)] : [])];
   });

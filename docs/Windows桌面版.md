@@ -76,7 +76,10 @@ Windows 下在项目根目录复用已有环境。构建前确认打包目录没
 .\.venv\Scripts\python.exe scripts/desktop_check.py
 .\.venv\Scripts\python.exe scripts/controlled_check.py
 .\.venv\Scripts\python.exe scripts/native_check.py
+.\.venv\Scripts\python.exe scripts/native_opening_check.py
 ```
+
+首题回归使用隔离的 WebView2 和临时程序副本。只在副本中代替 HTTPS 连接，禁止课堂进程联网。通过窗口接入测试用字符串、选择合成教材的 P15 并确认范围。两次错误引用均被拒绝，重启后只重试首题。检查题数、原计划、调用阶段和窗口可见内容。`verify_windows.py --install` 会分别检查安装版和便携版。单独复查时可给 `native_opening_check.py` 传入 `--app` 和解压后的程序目录。
 
 ## 验证与复现
 

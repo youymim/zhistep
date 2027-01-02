@@ -114,6 +114,62 @@ class EvidenceEdges(unittest.TestCase):
         self.move("resolveReview", first=0, choice="retain")
         self.assertEqual(self.point()["nextReview"], self.today)
 
+    def test_reopen_only_deferred_dispute_locally_with_original_scope(self):
+        self.start(end=4)
+        self.answer(CORRECT)
+        self.move("extend")
+        self.move("advance")
+        self.move("draft", DRAFT)
+        self.assertRaises(Invalid, self.move, "resumeReview", first=0)
+        self.move("challenge", "我觉得你判错了", first=0)
+        self.move("verify")
+        self.move("asideDraft", "暂存的依据")
+        self.move("defer")
+        self.move("revoke")
+        before = len(self.teacher.calls)
+        frozen = self.view()["evidence"]
+        self.move("pause")
+        self.assertRaises(Invalid, self.move, "resumeReview", first=0)
+        self.move("resume")
+        for i in (1, 2):
+            self.assertRaises(Invalid, self.move, "resumeReview", first=i)
+        self.move("resumeReview", first=0)
+        self.assertFalse(self.view()["authorized"])
+        self.assertEqual(self.view()["asideDraft"], "暂存的依据")
+        self.assertEqual(self.view()["evidence"], frozen)
+        self.assertRaises(Invalid, self.move, "resumeReview", first=0)
+        self.assertRaises(Invalid, self.move, "speak", "再核对一次", consent=True)
+        self.assertEqual(len(self.teacher.calls), before)
+        self.move("defer")
+        self.assertEqual(self.view()["draft"], DRAFT)
+
+    def test_long_objection_does_not_drop_later_evidence_or_enter_blind_grade(self):
+        self.start()
+        self.answer(CORRECT)
+        first = "核对原文" + "甲" * 3996
+        later = ["第一条补充", "第二条补充", "第三条补充", "最后的反例" + "乙" * 3995]
+        original = self.teacher.respond
+
+        def pending(action, data):
+            if action == "review":
+                return dict(decision="pending", reason="有待澄清。", repair="请标出原文。", source_ids=["P2"])
+            return original(action, data)
+
+        with patch.object(self.teacher, "respond", side_effect=pending):
+            for text in [first, *later]:
+                self.move("challenge", text, first=0)
+                self.move("verify")
+        blind, review = self.teacher.calls[-2:]
+        self.assertEqual(set(blind[1]), {"sources", "item", "answer"})
+        self.assertNotIn("最后的反例", str(blind))
+        objection = review[1]["objection"]
+        self.assertTrue(objection.startswith(first))
+        self.assertTrue(objection.endswith(later[-1]))
+        self.assertIn("省略", objection)
+        self.assertNotIn(later[0], objection)
+        self.assertIn("\n".join(later[-3:]), objection)
+        self.assertIn(later[0], str(self.view()["evidence"]))
+
     def test_answer_and_dispute_survive_revocation_without_sending_anything(self):
         self.start()
         self.move("speak", "换个例子")

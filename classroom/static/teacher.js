@@ -1,5 +1,5 @@
 import { escape as e, button as b, icon, modal, nextLesson } from "./ui.js";
-import { corner, outline } from "./study.js";
+import { conversationEvents, corner, outline } from "./study.js";
 
 function rich(value) {
   return String(value).split(/(```[^\n]*\n[\s\S]*?\n```)/g).map((text, i) => {
@@ -28,6 +28,7 @@ function lecture(r, before) {
 }
 
 function transcript(r) {
+  const canReview = !r.paused && !r.reading && !r.followup && !r.canDefer && r.state!=="awaitLesson";
   return r.transcript.map((part, i) => {
     const current = r.evidence[i], task = part.task;
     const title = i === r.transcript.length - 1 ? "h1" : "h2";
@@ -35,15 +36,17 @@ function transcript(r) {
       <${title}>${e(current.title)}</${title}>
       ${part.sources.length ? b("sources","出处","link","book",i) : ""}</div>
       ${speech(task.explanation)}<div class="question">${rich(task.exercise)}</div>
-      ${current.events.map(event => {
+      ${conversationEvents(current.events).map(event => {
         if (event.verdict) return speech(event.text,true,event.kind)+speech(event.feedback,false,event.assisted?"受助作答":"反馈");
         if (["异议","追问","插话","异议说明","澄清补答"].includes(event.kind)) return speech(event.text,true);
         if (["未判定草稿","稍后再看","异议草稿"].includes(event.kind)) return "";
         return speech(event.text,false,event.kind==="老师" ? "" : event.kind);
       }).join("")}
-      ${!r.paused && !r.reading && !r.followup && !r.canDefer && r.state!=="awaitLesson" && ["passed","feedback","open","shown"].includes(part.state) && current.events.some(v=>v.verdict)
+      ${canReview && ["passed","feedback","open","shown"].includes(part.state) && current.events.some(v=>v.verdict)
         ? b("challenge","质疑判定","link","",i) : ""}
-      ${part.state==="pending" ? `<div class="pending">原判已冻结，保留原答。${b("manualReview","人工核对","link","",i)}</div>` : ""}
+      ${part.state==="pending" ? `<div class="pending">原判已冻结，保留原答。
+        ${part.deferred && canReview ? b("resumeReview","继续核对","link","",i) : ""}
+        ${b("manualReview","人工核对","link","",i)}</div>` : ""}
       </section>`;
   }).join("");
 }
@@ -63,6 +66,15 @@ export function learning(r, compact=false) {
       <p>按本课记录整理。较早的对话保留在课堂里，不会整段反复发送。</p>${summary.map(item=>
         `<p><b>${e(item.task)}</b> · ${e(item.kind)}<br>${e(item.text)}</p>`).join("")}</details>` : ""}
   </div>`;
+}
+
+// The last exercise can itself be deferred while an earlier one is being reviewed.
+// Rendering, autosave and close must all address the same draft.
+export function draftSlot(r) {
+  if (r.reading) return "readDraft";
+  if (r.reviewingStep) return "asideDraft";
+  if (r.state === "pending") return "objectionDraft";
+  return r.aside ? "asideDraft" : "draft";
 }
 
 export function classroom(r, dashboard) {
@@ -100,8 +112,8 @@ export function classroom(r, dashboard) {
       ${b("proceed",problem ? "重试这一步" : "继续上课","primary","arrow")}
       ${r.canDefer ? b("defer","先放着") : ""}${problem ? b("diagnostics","复制脱敏诊断") : ""}`;
   } else {
-    const aside = !r.reading && r.aside && r.state!=="pending";
-    const saved = r.reading ? r.readDraft : r.state==="pending" ? r.objectionDraft : aside ? r.asideDraft : r.draft;
+    const slot = draftSlot(r), aside = slot === "asideDraft";
+    const saved = r[slot];
     controls = `<div class="line"><label for="draft">${r.reading ? "可以继续听，也可以随时提问" :
       r.reviewingStep ? "正在核对第 "+e(r.reviewingStep)+" 次练习 · 当前草稿已保留" :
       aside ? "先插话 · 作答草稿已暂存" : r.canDefer ? "待核对 · 可以先放着" : "等你思考"}</label>
