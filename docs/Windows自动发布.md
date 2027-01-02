@@ -1,8 +1,8 @@
 # 知阶 · Windows 自动打包与 GitHub Releases 发布提示词
 
 <!-- zhistep-downloads -->
-<!-- version 0.12.6 -->
-已发布 [v0.12.6 · Windows x64 未签名体验版](https://github.com/youymim/zhistep/releases/tag/v0.12.6)，三个附件已匿名下载并核对 SHA-256。 [构建提交](https://github.com/youymim/zhistep/commit/6e5cb1b7c6bd76ec8f20eb9c852a61c77cff1bee) · [工作流](https://github.com/youymim/zhistep/actions/runs/53228431455)
+<!-- version 0.12.7 -->
+已发布 [v0.12.7 · Windows x64 未签名体验版](https://github.com/youymim/zhistep/releases/tag/v0.12.7)，三个附件已匿名下载并核对 SHA-256。 [构建提交](https://github.com/youymim/zhistep/commit/5ae5c6f25d303f54fae3615995765d98b98462ab) · [工作流](https://github.com/youymim/zhistep/actions/runs/53259997883)
 <!-- /zhistep-downloads -->
 
 ## 运行和恢复
