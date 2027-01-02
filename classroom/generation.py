@@ -1,14 +1,30 @@
 """One local ledger row per attempt. Keep DB locks out of model I/O."""
 import json
+import math
 import time
 from hashlib import sha256
+from threading import Lock
 
 from jsonschema import ValidationError
-from contracts import OutputIssue, messages, validate
+from contracts import OutputIssue, messages, validate, visible
 from . import diagnostics, pricing
 from .engine import Invalid, require
 from .providers import DeepSeekProvider, FakeProvider, MODEL, TransportError
 from .version import VERSION, COMMIT, CHANNEL
+
+# Local socket interruption is best effort. The database revision check remains
+# authoritative for concurrent workers, late replies and cancelled courses.
+_active = {}
+_lock = Lock()
+
+
+def interrupt(folder, uid, revision=None):
+    with _lock:
+        pending = [provider for provider, (directory, target, current) in _active.items()
+                   if directory == folder and target == uid and (revision is None or current == revision)]
+    for provider in pending:
+        provider.cancel()
+
 
 # Keep the old table readable. Its reserved column is historical, never a cost.
 SCHEMA = """
@@ -41,37 +57,45 @@ def persisted(db, cmd):
                   WHERE token=? AND json_extract(data,'$.phase')='validated'""", (str(cmd.token),))
 
 
-def totals(db, scope="", params=()):
+def totals(db, scope="", params=(), *, now=None):
     # No estimation for historical rows without usage or a matching tariff.
     count, inputs, outputs, failed, unknown, unpriced, low, high = db.execute("""
         SELECT COUNT(*), SUM(input), SUM(output),
-            SUM(status NOT IN ('ok','waiting')),
+            SUM(status NOT IN ('ok','waiting') OR
+                (status='waiting' AND started + coalesce(json_extract(data,'$.timeout'),60) + 10 <= ?)),
             SUM((input IS NULL OR output IS NULL) AND json_extract(data,'$.sent') IS NOT 0),
             SUM((high IS NULL OR model!=?) AND json_extract(data,'$.sent') IS NOT 0),
             SUM(low), SUM(high)
         FROM calls LEFT JOIN call_details USING(token,seq)
-        WHERE model!='offline-1' """ + scope, (MODEL, *params)).fetchone()
+        WHERE model!='offline-1' """ + scope, (time.time() if now is None else now, MODEL, *params)).fetchone()
     return dict(count=count, input=inputs, output=outputs, failed=failed or 0,
                 unknown=unknown or 0, unpriced=unpriced or 0,
                 lowCost=None if unpriced else _amount(low), cost=None if unpriced else _amount(high))
 
 
 def usage(db, run):
-    rows = db.execute("""SELECT action,model,prompt,retry,ms,status,input,output,low,high,data
+    now = time.time()
+    rows = db.execute("""SELECT action,model,prompt,retry,ms,status,input,output,low,high,data,started
                          FROM calls LEFT JOIN call_details USING(token,seq)
                          WHERE target=? ORDER BY calls.rowid""", (run["id"],))
     calls = []
     prices = None
-    for a, m, p, retry, ms, status, i, o, low, high, raw in rows:
+    for a, m, p, retry, ms, status, i, o, low, high, raw, started in rows:
         detail = json.loads(raw) if raw else {}
+        if status == "interrupted" or (status == "waiting" and started + detail.get("timeout", 60) + 10 <= now):
+            # A previous process may have exited after sending. Do not mutate
+            # the ledger, synthesize a zero cost or implicitly retry on reload.
+            status = "interrupted"
+            detail.update(phase="interrupted", reason="timeout", sent=None,
+                          message="上次请求未收到完整结果，是否计费待核对。可手动重试。")
         prices = detail.pop("prices", None)
         calls.append(dict(action=a, model=m, prompt=p, retry=retry, ms=ms, status=status,
                           input=i, output=o, lowCost=_amount(low) if m == MODEL else None,
                           cost=_amount(high) if m == MODEL else None, **detail))
     return dict(**pricing.limits(run), calls=calls, prices=prices,
-                current=totals(db, "AND target=?", (run["id"],)),
-                today=totals(db, "AND DATE(started,'unixepoch','localtime')=DATE('now','localtime')"),
-                total=totals(db))
+                current=totals(db, "AND target=?", (run["id"],), now=now),
+                today=totals(db, "AND DATE(started,'unixepoch','localtime')=DATE('now','localtime')", now=now),
+                total=totals(db, now=now))
 
 
 def check_scope(run, data):
@@ -108,15 +132,22 @@ def check_revision(db, run):
 
 
 def check_depth(action, data, result):
-    if action == "plan" and data.get("route", {}).get("priority") == "B":
-        active = [u["priority"] for u in result["units"] if u["priority"] != "C"]
-        if active and active != ["B"]:
-            raise OutputIssue("brief_plan", "units")
+    if action == "plan":
+        if data.get("route", {}).get("priority") == "B":
+            active = [u["priority"] for u in result["units"] if u["priority"] != "C"]
+            if active and active != ["B"]:
+                raise OutputIssue("brief_plan", "units")
+        for i, unit in enumerate(result["units"]):
+            if "explanation" not in unit:
+                continue
+            path = f"units[{i}].explanation"
+            if data.get("allow_explanation") is not True or i or unit["priority"] != "B":
+                raise OutputIssue("unexpected_explanation", path)
+            if not visible(unit["explanation"]):
+                raise OutputIssue("blank", path)
     if action == "lesson":
         if data["unit"].get("priority") == "B" and len(result["private"]["criteria"]) != 1:
             raise OutputIssue("brief_lesson", "private.criteria")
-        if result["public"]["exercise"][:160] in data["prior_tasks"]:
-            raise OutputIssue("repeated_exercise", "public.exercise")
 
 
 class Generation:
@@ -129,13 +160,24 @@ class Generation:
         self.provider = (DeepSeekProvider(self.options["maxOutput"], self.options["timeout"], directory=directory)
                          if self.remote else FakeProvider())
         if self.remote:
-            self.provider.before_send = self.check_active
+            self.provider.check_active = self.check_active
         self.seq = 0
 
     def check_active(self):
         check_revision(self.db, self.run)
         if self.preflight:
             self.preflight()
+
+    def complete(self, action, prompt):
+        if not self.remote:
+            return self.provider.complete(action, prompt)
+        with _lock:
+            _active[self.provider] = (self.directory, self.run["id"], self.run["revision"])
+        try:
+            return self.provider.complete(action, prompt)
+        finally:
+            with _lock:
+                _active.pop(self.provider, None)
 
     def begin(self, action, version, retry):
         db, run, cmd = self.db, self.run, self.cmd
@@ -153,13 +195,19 @@ class Generation:
                                                        now - self.options["timeout"] - 10)).fetchone(),
                     "已有生成任务，请稍候。")
             if self.remote:
-                require(not db.execute("SELECT 1 FROM call_details WHERE retry_after>? LIMIT 1", (now,)).fetchone(),
-                        "DeepSeek 正在限流，请稍后重试。")
+                until = db.execute("SELECT MAX(retry_after) FROM call_details WHERE retry_after>?", (now,)).fetchone()[0]
+                if until is not None:
+                    raise Invalid(f"DeepSeek 正在限流，请在 {math.ceil(until - now)} 秒后重试。")
             self.seq += 1
             db.execute("""INSERT INTO calls(token,seq,target,revision,action,model,prompt,retry,started,status)
                           VALUES (?,?,?,?,?,?,?,?,?,'waiting')""",
                        (str(cmd.token), self.seq, run["id"], run["revision"], action,
                         self.provider.model, version, retry, now))
+            if self.remote:
+                pending = dict(timeout=self.options["timeout"], phase="transport", sent=None,
+                               version=VERSION, commit=COMMIT, channel=CHANNEL)
+                db.execute("INSERT INTO call_details(token,seq,data) VALUES (?,?,?)",
+                           (str(cmd.token), self.seq, json.dumps(pending)))
 
     def finish(self, status, ms, detail, tokens, delay):
         key = (str(self.cmd.token), self.seq)
@@ -172,7 +220,7 @@ class Generation:
                                        WHERE token=? AND seq=?""",
                                      (status, ms, *(tokens or (None, None)), *key))
             if update.rowcount:  # The course may have been deleted during the request.
-                self.db.execute("INSERT INTO call_details VALUES (?,?,?,?,?,?)",
+                self.db.execute("INSERT OR REPLACE INTO call_details VALUES (?,?,?,?,?,?)",
                                 (*key, low, high, time.time() + delay if delay else None,
                                  json.dumps(detail, ensure_ascii=False)))
 
@@ -180,8 +228,8 @@ class Generation:
         if self.remote:
             check_scope(self.run, data)
         prompt = prompt or messages(action, data)
-        version = sha256(prompt[0]["content"].encode()).hexdigest()[:12]
         for retry in range(2):
+            version = sha256(prompt[0]["content"].encode()).hexdigest()[:12]
             self.begin(action, version, retry)
             started = time.monotonic()
             state, tokens, delay = "failed", None, 0
@@ -190,8 +238,10 @@ class Generation:
                           version=VERSION, commit=COMMIT, channel=CHANNEL, sent=None, hits=None,
                           prices=pricing.rates(self.directory) if self.remote else None)
             try:
-                reply = self.provider.complete(action, prompt)
+                reply = self.complete(action, prompt)
                 tokens = reply.tokens
+                if not reply.matching_rate:
+                    detail["prices"] = None
                 finish = reply.finish if reply.finish in ("stop", "length", "content_filter",
                                                            "tool_calls", "insufficient_system_resource") else "other"
                 detail.update(phase="parse", http=200 if self.remote else None, finish=finish,
@@ -218,6 +268,8 @@ class Generation:
             except TransportError as exc:
                 state, delay = exc.category, exc.delay
                 tokens = exc.tokens
+                if not exc.matching_rate:
+                    detail["prices"] = None
                 message = diagnostics.note(state) + ("，请求尚未发出" if not exc.sent else "")
                 detail.update(reason=state, message=message, http=exc.http,
                               sent=exc.sent, hits=exc.cache_hits)

@@ -42,18 +42,35 @@ export function modal(title, content) {
   $("dialog").showModal();
   $("dialog").scrollTop = 0;
 }
-export function help(info) {
+export function help(info, canRestore=false) {
   modal(
     "使用帮助",
-    `<p class="build">知阶 ${escape(info.version)} · ${escape(info.channel)} · 数据版本 ${info.storage}<br>构建 ${escape(info.commit)}<br>教学协议 ${escape(info.protocol)}</p>
+    `<p class="build">知阶 ${escape(info.version)} · ${escape(info.channel)} · 数据版本 ${info.storage}<br>构建 ${escape(info.commit)}<br>教学协议 ${escape(info.protocol)} · ${info.configured ? "DeepSeek 已接入" : "尚未接入 DeepSeek"}</p>
  <h3>多门课一起学</h3><p>导入各门课的资料，打开「求职路线」。可以只写一句目标。先核对发送范围和费用。确认后分批分析已导入的全文，分析结果保存在本机，再自动安排前置、重点和可跳过的内容。每节课后根据真实作答调整下一步。</p>
  <h3>用自己的资料上课</h3><p>在「模型设置」接入 DeepSeek，导入资料后点「开始上课」。先看这次要发的内容，确认后自动划重点，可以直接回答，也能插话、换例子、请老师放慢或先跳过。想停就暂停，下次从首页继续。</p>
  <h3>从一道题开始</h3><p>初次点「试一节 Python 课」从第一题开始。按 Ctrl / ⌘ + Enter 提交。历史课堂保存在「体验示例课」中。</p>
  <h3>模拟教学能做什么？</h3><p>这里只比对预置案例，无法理解任意表述。模拟作答会直接提交示例，单独标记。提示、概念答疑、重复练习和订正都不会计作首次独立完成。</p>
  <h3>判定有疑问时</h3><p>点击「有异议」冻结结果，在本机对照原文复核。撤销不加分。资料课可直接说出异议，老师会核查原答，尚不确定的题可以先放下。</p>
  <h3>本机数据</h3><p>预览不外发。使用 DeepSeek 前请确认选段及回答适合发送。原文和课堂都保存在运行服务的电脑上，删除资料将删除该版本关联的课堂。请只导入有权使用的内容。</p>
- <h3>本地备份</h3><p>升级前先备份。桌面版在 %LOCALAPPDATA%\\ZhiStep\\data\\backups，网页版在 data/backups。备份包含原文与作答，需单独保管和删除。</p>${button("backup", "备份本机数据", "outline", "file")}`,
+ <h3>本地备份</h3><p>升级前先备份。桌面版在 %LOCALAPPDATA%\\ZhiStep\\data\\backups，网页版在 data/backups。备份包含原文与作答，需单独保管和删除。</p>${button("backup", "备份本机数据", "outline", "file")}
+    ${canRestore ? button("backups","从本机备份恢复","outline","clock") : "<p>如需恢复备份，请从首页打开使用帮助。</p>"}`,
   );
+}
+
+export function backupList(items) {
+  modal("从本机备份恢复", `<p>只列出知阶本机备份目录里的快照。可先查看保存时间和记录数量。</p>
+    ${items.map(item=>button("previewBackup",item.date+" · "+(item.automatic ? "升级前" : "本机备份")+
+      " · "+Math.ceil(item.size/1024)+" KiB","row","file",item.name)).join("") ||
+      "<p>尚无可用备份。可以先保存一份当前的学习记录。</p>"}
+    ${button("backup","备份本机数据","outline","file")}`);
+}
+
+export function previewBackup(name, info) {
+  modal("核对要恢复的备份", `<p class="saved">${escape(name)}</p>
+    <p>包含 ${info.runs} 份课堂记录和 ${info.sources} 份资料。恢复后，当前的资料、作答、进度和用量记录将替换为备份中的内容。</p>
+    <p>恢复前会自动备份现有数据。课堂和资料分析需要重新授权，未完成的导入会暂停。原文件和本机 API Key 不受影响。</p>
+    <div class="actions">${button("restoreBackup","确认恢复并保留现状备份","primary","",info.key)}
+    ${button("backups","返回备份列表")}${button("close","取消")} </div>`);
 }
 
 export function nextLesson(data) {

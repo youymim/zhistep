@@ -27,7 +27,7 @@ def rates(folder):
 
 
 def estimate(prices, tokens, hits):
-    if not prices or not tokens:
+    if not prices or not tokens or None in tokens:
         return None, None
     inputs, outputs = tokens
 

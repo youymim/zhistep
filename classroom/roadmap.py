@@ -148,6 +148,9 @@ def preview(db, runs, folder):
     if result["id"]:
         result["usage"] = generation.usage(db, {"id": result["id"], "maxOutput": OUTPUT, "timeout": 60}) | {
             "pastCalls": result["usage"].get("pastCalls", 0)}
+    if draft:
+        result["pendingUsage"] = {"id": draft["id"],
+                                  "current": generation.totals(db, "AND target=?", (draft["id"],))}
     return dict(**result, **providers.model_status(folder), prices=pricing.rates(folder), **stats,
                 fingerprint=fingerprint, catalog=analysis_cache.view(catalog, cached),
                 batches=count, planBatches=len(batches), completed=completed,

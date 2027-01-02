@@ -86,6 +86,9 @@ def example_shape(action, data, spec):
                 spec['properties']['private']['properties']['criteria']['maxItems'] = 1
         elif action == 'plan':
             obj, fields = shape['units'][0], fields['units']['items']['properties']
+            if data.get('allow_explanation') is not True:
+                fields.pop('explanation', None)
+                obj.pop('explanation', None)
             if data.get('route', {}).get('priority') == 'B':
                 obj['priority'] = 'B'
         obj['source_ids'] = ids[:1]
@@ -209,6 +212,24 @@ def validate(action, data, content, finish_reason='stop'):
                 raise OutputIssue('hint_leak', 'public.' + field)
     elif action=='turn':
         sources(out)
+        kind = out["action"]
+        if kind in ("answer", "mixed"):
+            require(not data.get("interruption") and data.get("state", "open") in ("open", "feedback"),
+                    "not an answer")
+        if kind == "mixed":
+            question = out["question"]
+            text = data.get("student", "")
+            filled(question)
+            require(question in text and visible(text.replace(question, "", 1).strip(" ，。！？、,.!?")),
+                    "unverified mixed question")
+        if kind == "preference":
+            pref = out["preference"]
+            require(pref in data.get("student", "") and re.search("以后|今后|长期|总是|一直|往后", pref),
+                    "unverified preference")
+        if "review_step" in out:
+            step = out["review_step"]
+            require(type(step) is int and step in {r["step"] for r in data.get("reviewable", [])},
+                    "unknown review step")
     elif action=='analyze':
         texts = analysis_scope(data)
         rows = out['parts']

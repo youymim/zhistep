@@ -28,6 +28,7 @@ export function settings({ configured, prices, model }, message = "", after = ""
     ${configured && !after && ["", "#home"].includes(location.hash) ? button("chooseFile", "去导入资料", "primary", "file") : ""}
     ${configured ? `<details class="saved"><summary>更换密钥</summary>${form}</details>` : form}
     <div class="actions">
+    ${button("lastMeter","最近用量与诊断","outline","list")}
     ${configured ? button("probe", "测试连接", "outline") : ""}
     ${configured || model.mode === "locked" ? button("disconnectModel", configured ? "断开连接" : "清除密钥", "danger") : ""}
     </div>
@@ -96,12 +97,26 @@ export function usage(r) {
   return `<details class="saved"><summary>用量与诊断</summary>${meter(u)}</details>`;
 }
 
-export function meter(u) {
-  return `${[["本次",u.current],["今日",u.today],["累计",u.total]].map(([label,row]) =>
-    `<p><strong>${label} ${escape(amount(row))}</strong><br>输入 ${row.input ?? "待核对"} · 输出 ${row.output ?? "待核对"} tokens<br>${row.count} 次请求，失败 ${row.failed} 次，待核对 ${row.unknown} 次</p>`).join("")}
-    <small>${rateText(u.prices)}。已发送但结果未知的请求可能产生费用，最终以供应商账单为准。</small>
+export function mapCorner(id, current) {
+  return `<div id="mapMeter" class="corner">${button("mapMeter","本次"+amount(current),"","",id)}</div>`;
+}
+
+export function meter(u, current="本次") {
+  const details = c => {
+    const label = c.sent===false ? "未发出" : c.status==="waiting" ? "等待响应" :
+      c.status==="interrupted" ? "请求中断 · 待核对" : c.status==="ok" ? "已返回" : c.status;
+    const usage = c.sent===false ? "" :
+      `输入 ${c.input ?? "待核对"} / 输出 ${c.output ?? "待核对"}${c.hits != null ? " · 缓存命中 "+c.hits : ""}`;
+    return `<p>${escape(c.action)} · 第 ${c.retry+1} 次 · ${escape(label)} · ${c.ms ?? "…"} ms<br>
+      ${escape(c.path || "")} ${escape(c.message || "")} ${escape(usage)}</p>`;
+  };
+  return `${[[current,u.current],["今日",u.today],["累计",u.total]].map(([label,row]) =>
+    `<p><strong>${label} ${escape(amount(row))}</strong>
+      ${row.count ? `<br>${row.unknown ? "已知部分 · " : ""}输入 ${row.input ?? "待核对"} · 输出 ${row.output ?? "待核对"} tokens
+      <br>${row.count} 次请求，失败 ${row.failed} 次，待核对 ${row.unknown} 次` : ""}</p>`).join("")}
+    <small>${rateText(u.prices)}。仅统计本机保留的请求记录。已发送但结果未知的请求可能产生费用，最终以供应商账单为准。</small>
     <details class="saved"><summary>请求明细 · 超时 ${u.timeout} 秒</summary>
-    ${u.calls.map(c => `<p>${escape(c.action)} · 第 ${c.retry+1} 次 · ${escape(c.status)} · ${c.ms ?? "…"} ms<br>${escape(c.path || "")} ${escape(c.message || "")} · 输入 ${c.input ?? "待核对"} / 输出 ${c.output ?? "待核对"}</p>`).join("")}</details>
+    ${u.calls.map(details).join("") || "<p>暂无请求。</p>"}</details>
     ${button("diagnostics","复制脱敏诊断","outline","file")}`;
 }
 

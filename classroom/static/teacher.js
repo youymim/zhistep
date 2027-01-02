@@ -41,7 +41,7 @@ function transcript(r) {
         if (["未判定草稿","稍后再看","异议草稿"].includes(event.kind)) return "";
         return speech(event.text,false,event.kind==="老师" ? "" : event.kind);
       }).join("")}
-      ${!r.paused && !r.reading && !r.followup && r.state!=="awaitLesson" && ["passed","feedback","open","shown"].includes(part.state) && current.events.some(v=>v.verdict)
+      ${!r.paused && !r.reading && !r.followup && !r.canDefer && r.state!=="awaitLesson" && ["passed","feedback","open","shown"].includes(part.state) && current.events.some(v=>v.verdict)
         ? b("challenge","质疑判定","link","",i) : ""}
       ${part.state==="pending" ? `<div class="pending">原判已冻结，保留原答。${b("manualReview","人工核对","link","",i)}</div>` : ""}
       </section>`;
@@ -102,7 +102,9 @@ export function classroom(r, dashboard) {
   } else {
     const aside = !r.reading && r.aside && r.state!=="pending";
     const saved = r.reading ? r.readDraft : r.state==="pending" ? r.objectionDraft : aside ? r.asideDraft : r.draft;
-    controls = `<div class="line"><label for="draft">${r.reading ? "可以继续听，也可以随时提问" : aside ? "先插话 · 作答草稿已暂存" : r.canDefer ? "待核对 · 可以先放着" : "等你思考"}</label>
+    controls = `<div class="line"><label for="draft">${r.reading ? "可以继续听，也可以随时提问" :
+      r.reviewingStep ? "正在核对第 "+e(r.reviewingStep)+" 次练习 · 当前草稿已保留" :
+      aside ? "先插话 · 作答草稿已暂存" : r.canDefer ? "待核对 · 可以先放着" : "等你思考"}</label>
       <small id="save" role="status">草稿自动保存</small></div>
       <textarea id="draft" aria-label="课堂输入" maxlength="4000" rows="3"
        placeholder="回答、提问，或告诉老师想怎么学…">${e(saved || "")}</textarea>
@@ -131,9 +133,9 @@ export function tools(r) {
 }
 
 export function options(r) {
-  modal("更多", `${r.blind ? b("coach","转入讲解","row") : ""}
-    ${!r.blind && r.state!=="pending" ? b("solution","看例解 · 标记受助","row","hint") : ""}
-    ${r.state!=="pending" ? b("passTask","跳过这题","row","arrow") : ""}
+  modal("更多", `${!r.canDefer && r.blind ? b("coach","转入讲解","row") : ""}
+    ${!r.canDefer && !r.blind && r.state!=="pending" ? b("solution","看例解 · 标记受助","row","hint") : ""}
+    ${!r.canDefer && r.state!=="pending" ? b("passTask","跳过这题","row","arrow") : ""}
     ${b("progress","学习记录与复核","row","list")}${b("tools","课堂笔记与设置","row","pen")}
     ${b("revoke","撤回本课授权","row danger")}`);
 }

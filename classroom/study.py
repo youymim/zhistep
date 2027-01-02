@@ -2,10 +2,11 @@
 from hashlib import sha256
 import json
 import re
+import unicodedata
 from uuid import uuid4
 
 import appeals
-from contracts import messages
+from contracts import OutputIssue, messages
 from .engine import STUCK, attempts, guard, record_grade, require, status, transition
 
 
@@ -222,8 +223,9 @@ def related(run, ids):
 
 def structure(exercise):
     """Conservative check for renaming or changing literals, not semantic equivalence."""
-    parts = exercise.casefold().split("```")
+    parts = unicodedata.normalize("NFKC", exercise).casefold().split("```")
     names = {}
+    assigned = set(re.findall(r"(?<![.a-z_0-9])([a-z_][a-z_0-9]*)\s*(?:[+*/%-]?=|\[)", exercise.casefold()))
 
     def rename(match):
         name = match[0]
@@ -232,13 +234,51 @@ def structure(exercise):
             return name
         return names.setdefault(name, f"@{len(names)}")
 
-    for i in range(1, len(parts), 2):
-        parts[i] = re.sub(r"(?<![.\w])[a-z_]\w*(?![\w(])", rename, parts[i])
-    # Inline identifiers can sit beside Chinese characters without a space.
-    for i in range(0, len(parts), 2):
-        parts[i] = re.sub(r"(?<![.a-z_0-9])(?:[a-z]|[a-z_][a-z_0-9]*(?=\s*(?:=|\[|\.)))"
-                          r"(?![a-z_0-9])", rename, parts[i])
+    for i, part in enumerate(parts):
+        if i % 2:
+            parts[i] = re.sub(r"(?<![.\w])[a-z_]\w*(?![\w(])", rename, part)
+        else:
+            # Keep technical terms intact. Resolve bare references to assigned inline names too.
+            parts[i] = re.sub(r"(?<![.a-z_0-9])[a-z_][a-z_0-9]*",
+                              lambda m: rename(m) if len(m[0]) == 1 or m[0] in assigned else m[0], part)
     return re.sub(r"\s+", "", re.sub(r"(?<![@\d])\d+", "#", "```".join(parts)))
+
+
+def check_problem(item):
+    """Reject only explicit contradictions and disclosures before the lesson is shown."""
+    public, private = item["public"], item["private"]
+    exercise = public["exercise"]
+    shape = structure(exercise)
+    if len(shape) >= 16 and shape in structure(public["explanation"]):
+        raise OutputIssue("copied_example", "public.exercise")
+
+    # A bare number can be a given, as in P15. Match a stated conclusion,
+    # including a short answer followed by a longer justification.
+    solution = unicodedata.normalize("NFKC", private["solution"]).strip()
+    first = re.split(r"[。,;\n]", solution, maxsplit=1)[0].strip(" `")
+    declaration = None
+    if 0 < len(first) <= 64:
+        declaration = re.compile(
+            r"(?:^|[。!?\n])\s*(?:本题的?)?(?:正确答案|参考答案|答案|最终结果|最终输出)"
+            r"\s*(?:是|为|等于|:|=)\s*`?" + re.escape(first) + r"`?(?:$|[。,;!\n])")
+        for field in ("exercise", "explanation"):
+            if declaration.search(unicodedata.normalize("NFKC", public[field])):
+                raise OutputIssue("solution_leak", "public." + field)
+    for i, hint in enumerate(private["hints"]):
+        wording = unicodedata.normalize("NFKC", hint).strip()
+        if (wording.rstrip("。.") == solution.rstrip("。.") or
+                (len(solution) >= 12 and solution in wording) or
+                (declaration and declaration.search(wording))):
+            raise OutputIssue("revealing_hint", f"private.hints[{i}]")
+
+    # Do not infer that a free-form question needs no reasons. Only a clear
+    # result-only instruction and an explicit extra scoring demand conflict.
+    statement = re.sub(r"```.*?```", "", exercise, flags=re.S).strip()
+    if re.search(r"(?:^|[。，！？\n])\s*只(?:需)?(?:写|填|回答|给出)"
+                 r"(?:数字|结果|答案|整数|输出)(?:即可)?[。.!！]?$", statement):
+        for i, criterion in enumerate(private["criteria"]):
+            if re.fullmatch(r"(?:说明|解释|写出|给出)(?:理由|原因|推导过程|计算过程)[。.]?", criterion["requirement"].strip()):
+                raise OutputIssue("unasked_reason", f"private.criteria[{i}].requirement")
 
 
 def practice_focus(run, index):
@@ -286,7 +326,36 @@ def teach(run, previous, ask):
         data.update(teaching_context(run))
         if unit.get("variation") and not run.get("prior"):
             data.update(mode="transfer", gap="换一个实际情境验证同一关系，不能只改数字和变量。")
-    item = ask("lesson", data)
+    # The prompt contains only short, authorized summaries. Compare complete
+    # questions locally, including older variants that no longer fit in the prompt.
+    remote = run["provider"] == "deepseek"
+    review = data["mode"] == "review"
+    independent = data["mode"] in ("transfer", "review")
+    current = {s["lesson"]["item"]["public"]["exercise"].strip() for s in run["steps"]}
+    prior_keys = set(run.get("priorKeys", ()))
+    shapes = set()
+    if remote and independent:
+        shapes = {structure(text) for text in current}
+        for past in previous:
+            if past.get("sourceId") != run["sourceId"]:
+                continue
+            shapes.update(structure(s["lesson"]["item"]["public"]["exercise"]) for s in past["steps"])
+        # A source classroom may have been deleted. Do not compare a truncated
+        # 300-character summary as though it were a complete question.
+        shapes.update(structure(text) for text in run.get("prior", []) if len(text) < 300)
+
+    def duplicate(question):
+        return (question.strip() in current or sha256(question.encode()).hexdigest() in prior_keys
+                or (bool(shapes) and structure(question) in shapes))
+
+    def validate_problem(result):
+        check_problem(result)
+        # Keep a legacy single-action approval from causing a new paid retry
+        # on a cosmetically edited review. Its final guard remains below.
+        if (run.get("scope") or not review) and duplicate(result["public"]["exercise"]):
+            raise OutputIssue("repeated_exercise", "public.exercise")
+
+    item = ask("lesson", data, validator=validate_problem if remote else None)
     index = len(run["steps"])
     key = unit_id(run, index)
     if "blocked" in item:
@@ -305,19 +374,9 @@ def teach(run, previous, ask):
     mode = data["mode"] if data["mode"] != "teach" else ""
     if mode == "diagnose" and run.get("guide"):
         run.pop("mode", None)
-    if mode == "transfer":
-        require(all(structure(s["lesson"]["item"]["public"]["exercise"]) != structure(exercise)
-                    for s in run["steps"]), "变式与原题过近，已保留进度。请换题重试。")
-    if mode == "review":
-        require(exercise[:300] not in run["prior"], "复测题重复，未入课。可换目标或稍后重试。")
-        if run["provider"] == "deepseek":
-            shape = structure(exercise)
-            repeated = any(
-                structure(old["lesson"]["item"]["public"]["exercise"]) == shape
-                for past in previous if past.get("sourceId") == run["sourceId"]
-                for i, old in enumerate(past["steps"]) if unit_id(past, i) == unit_id(run, 0)
-            )
-            require(not (seen or repeated), "复测题与已见题重复或仅替换了数值和变量，未记成绩。请换题重试。")
+    if review:
+        require(not ((remote and seen) or duplicate(exercise)),
+                "复测题与已见题重复或仅替换了数值和变量，未记成绩。请换题重试。")
     events = []
     if issue and mode:
         events.append(dict(kind="核对资料", text="先测期间已重新查看相关材料，本题只记辅导。", help=True))

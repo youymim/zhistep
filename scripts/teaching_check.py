@@ -123,6 +123,79 @@ def exercise(browser):
         page.close()
 
 
+def mixed_and_review(browser):
+    classroom = Teacher()
+    question = "刚才那个例子中哪个名字对应第二个人？"
+    original = CORRECT + "。" + question
+    reply = "第二个人拿的是标着 b 的链接。"
+    respond = classroom.respond
+
+    def dispatch(action, data):
+        if action == "turn" and data["student"] == original:
+            assert SHOP in str(data["recent"])
+            return dict(action="mixed", question=question, reply=reply, source_ids=["P2"])
+        if action == "grade" and data["answer"] == original:
+            assert set(data) == {"sources", "item", "answer"} and reply not in str(data)
+            return dict(verdict="correct", feedback="共用列表判断正确。", focus="",
+                        checks=[dict(id="R1", status="met", quote=CORRECT)])
+        return respond(action, data)
+
+    def serve(route):
+        assert route.request.url.startswith(ORIGIN + "/")
+        path = route.request.url.removeprefix(ORIGIN + "/").removeprefix("static/")
+        route.fulfill(path=ROOT / "classroom/static" / path)
+
+    with (tempfile.TemporaryDirectory() as tmp,
+          patch.object(server, "DB", Path(tmp) / "mixed.sqlite3"),
+          patch.object(providers, "configured", return_value=True),
+          patch.object(providers, "HTTPSConnection", side_effect=AssertionError("network")),
+          patch.object(providers.DeepSeekProvider, "request", side_effect=classroom.request),
+          patch.object(classroom, "respond", side_effect=dispatch)):
+        page = browser.new_page()
+        try:
+            page.set_default_timeout(8000)
+            page.route("**/*", serve)
+            page.add_init_script(SHIM)
+            page.expose_function("rpc", lambda data: desktop.response(json.dumps(data)))
+            page.goto(ORIGIN + "/index.html#library")
+            page.locator("#material").fill(BOOK)
+            press(page, "开始上课")
+            press(page, "确认发送并上课")
+            draft = page.locator("#draft")
+            draft.fill("换个例子")
+            press(page, "发送")
+            expect(page.locator("#thread")).to_contain_text(SHOP)
+            draft.fill(original)
+            press(page, "发送")
+            expect(page.locator("#exercise-0")).to_contain_text(reply)
+            expect(page.locator("#exercise-1")).to_contain_text("b = []")
+            draft.fill(DRAFT)
+            press(page, "插话")
+            expect(draft).to_have_value("")
+            aside = "换名和修改有什么区别？"
+            draft.fill(aside)
+            page.locator('#exercise-0 [data-do="challenge"]').click()
+            page.locator("#appealReason").fill("我觉得你判错了")
+            press(page, "冻结判定并复核")
+            expect(page.locator(".composer")).to_contain_text("正在核对第 1 次练习")
+            expect(draft).to_have_value("")
+            press(page, "更多")
+            expect(page.locator('dialog [data-do="passTask"], dialog [data-do="solution"]')).to_have_count(0)
+            page.locator('dialog [data-do="close"]').click()
+            objection = "我想再核对第一步"
+            draft.fill(objection)
+            press(page, "暂停")
+            press(page, "继续上课")
+            expect(draft).to_have_value(objection)
+            press(page, "先放着")
+            expect(draft).to_have_value(aside)
+            press(page, "接着做")
+            expect(draft).to_have_value(DRAFT)
+            assert objection not in str(classroom.calls) and aside not in str(classroom.calls)
+        finally:
+            page.close()
+
+
 def appended_book(browser):
     # Real local book batches. The browser must not submit new pages on load or cancellation.
     with patch.object(providers, "configured", return_value=True):
@@ -172,6 +245,8 @@ if __name__ == "__main__":
                   patch.object(providers, "HTTPSConnection", side_effect=AssertionError("network"))):
                 exercise(browser)
                 print("PASS conversation, saved interruption, targeted feedback, next section and restart")
+            mixed_and_review(browser)
+            print("PASS mixed reply and independent recovery of answer, interruption and previous-review drafts")
             appended_book(browser)
             print("PASS late book batches: closing, home, cancellation and separate authorization")
             with patch.dict(os.environ, AI_PROVIDER="offline", DEEPSEEK_API_KEY=""):

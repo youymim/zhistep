@@ -4,14 +4,19 @@
   "additionalProperties": false,
   "required": ["action", "reply", "source_ids"],
   "properties": {
-    "action": {"enum": ["answer","explain","hint","clarify","resume","solution","skip","pause","dispute","defer","switch","practice"]},
+    "action": {"enum": ["answer","mixed","explain","hint","clarify","resume","solution","skip","pause","dispute","defer","switch","practice","preference"]},
     "reply": {"type": "string", "maxLength": 1800},
     "source_ids": {"type":"array","minItems":1,"maxItems":6,"uniqueItems":true,"items":{"type":"string","minLength":1}},
     "target": {"type": "string", "minLength":1,"maxLength":300},
+    "question": {"type":"string","minLength":2,"maxLength":1000},
+    "review_step": {"type":"integer","minimum":1},
     "preference": {"type":"string","minLength":2,"maxLength":100}
   },
   "allOf": [
     {"if":{"properties":{"action":{"const":"switch"}}},"then":{"required":["target"]},"else":{"not":{"required":["target"]}}},
-    {"if":{"properties":{"action":{"const":"answer"}}},"then":{"properties":{"reply":{"const":""}}},"else":{"properties":{"reply":{"pattern":"\\S"}}}}
+    {"if":{"properties":{"action":{"const":"mixed"}}},"then":{"required":["question"]},"else":{"not":{"required":["question"]}}},
+    {"if":{"properties":{"action":{"const":"preference"}}},"then":{"required":["preference"]}},
+    {"if":{"properties":{"action":{"const":"dispute"}}},"else":{"not":{"required":["review_step"]}}},
+    {"if":{"properties":{"action":{"enum":["answer","preference"]}}},"then":{"properties":{"reply":{"const":""}}},"else":{"properties":{"reply":{"pattern":"\\S"}}}}
   ]
 }

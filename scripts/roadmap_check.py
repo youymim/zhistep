@@ -147,7 +147,9 @@ def exercise(browser):
                     usage=dict(prompt_tokens=350, completion_tokens=130))
 
     def click(action):
-        page.locator(f'[data-do="{action}"]').first.click()
+        # The home page and the roadmap can recommend the same next task.
+        scope = main.locator(".roadmap") if action == "routeNext" else page
+        scope.locator(f'[data-do="{action}"]').first.click()
 
     def recommended(title, kind, pace):
         data = server.roadmap_view()
@@ -180,6 +182,12 @@ def exercise(browser):
         click("mapStart")
         expect(main).to_contain_text("等待前置")
         assert calls == ["analyze", "roadmap"] and len(prompts) == 2 and "正文" in prompts[1]
+        click("mapMeter")
+        expect(dialog).to_contain_text("本次分析与规划")
+        expect(dialog).to_contain_text("2 次请求")
+        expect(dialog).to_contain_text("仅统计本机保留的请求记录")
+        click("close")
+        assert calls == ["analyze", "roadmap"]
         recommended("队列操作", "study", "normal")
         for title, level, reason, _ in CHAPTERS:
             expect(main).to_contain_text(title)
@@ -216,8 +224,8 @@ def exercise(browser):
         expect(dialog).to_contain_text("设备管理")
         press(page, "取消")
         click("roadmap")
-        expect(main).to_contain_text("独立完成")
-        expect(main).not_to_contain_text("等待前置")
+        expect(main.locator(".roadmap")).to_contain_text("独立完成")
+        expect(main.locator(".roadmap")).not_to_contain_text("等待前置")
         assert calls == ["analyze", "roadmap", "plan", "lesson", "turn", "grade"]
         recommended("打印任务调度", "study", "advance")
         click("routeNext")
@@ -235,7 +243,7 @@ def exercise(browser):
         expect(main.locator(".closing")).to_contain_text("换个场景独立练习")
         press(page, "返回首页")
         click("roadmap")
-        expect(main).to_contain_text("优先补练")
+        expect(main.locator(".roadmap")).to_contain_text("优先补练")
         expect(main).to_contain_text("订正完成")
         recommended("打印任务调度", "review", "support")
         fit(page)

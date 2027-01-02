@@ -17,7 +17,7 @@ def dispatch(path, cmd=None):
     if path == "model":
         return providers.change_model(cmd, server.DB.parent)
     if path == "books":
-        return server.books.handle(server.books.BookRequest.model_validate(cmd))
+        return server.book_request(server.books.BookRequest.model_validate(cmd))
     if path == "pdf":
         return server.pdf(server.PDFRequest.model_validate(cmd))
     if path == "action":

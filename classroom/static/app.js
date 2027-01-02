@@ -14,19 +14,21 @@ import {
   libraryItems,
   preview,
   help,
+  backupList,
+  previewBackup,
 } from "./ui.js";
 import { lesson, progress, simulate, ask } from "./lesson.js";
 
 import { installBooks } from "./books.js";
 import * as teacher from "./teacher.js";
-import { guidedPreview, settings, setup, question, meter, reviewPack, conversationPack, redact } from "./study.js";
+import { guidedPreview, settings, setup, question, meter, mapCorner, reviewPack, conversationPack, redact } from "./study.js";
 
 import { planningUI, todayMinutes } from "./plan-actions.js";
 import { studyClock } from "./study-clock.js";
 import { roadmapView, confirmMap, quote, priceLine, analysisDetail } from "./roadmap.js";
 
 let waiting;
-let mapData, mapJob;
+let mapData, mapJob, alternateUsage;
 let pendingSection;
 const app = $("#app"),
   notice = $("#notice");
@@ -177,10 +179,13 @@ function draw(resume=false) {
 }
 function navigate(hash) {
   if (location.hash === "#" + hash) return route();
+  app.inert = true;
   location.hash = hash;
 }
 async function route() {
+  app.inert = true;
   stopReading();
+  alternateUsage = null;
   const visit = ++page;
   pendingSection = null;
   if (mapJob) {
@@ -211,8 +216,8 @@ async function route() {
       mapData = dashboard = data;
       $("#tools").innerHTML = button("help","使用帮助","","help");
 
-      app.innerHTML = roadmapView(data);
-      app.focus({ preventScroll:true });
+      const receipt = data.pendingUsage || (data.id && {id:data.id, current:data.usage.current});
+      app.innerHTML = roadmapView(data) + (receipt ? mapCorner(receipt.id,receipt.current) : "");
       window.scrollTo(0,0);
       return;
     }
@@ -221,7 +226,6 @@ async function route() {
       $("#tools").innerHTML = button("help", "使用帮助", "", "help");
 
       await planning.show(name, id);
-      app.focus({ preventScroll:true });
       window.scrollTo(0,0);
       return;
     }
@@ -257,13 +261,17 @@ async function route() {
       $("#tools").innerHTML = button("help", "使用帮助", "", "help");
       app.innerHTML = name === "library" ? library(data.sources) : home(data);
     }
-    app.focus({ preventScroll: true });
     if (!isSource && (!isRun || run.provider !== "deepseek")) window.scrollTo(0, 0);
   } catch (e) {
     alertUser(
       e.permanent ? e.message : "暂时无法读取本机课堂，请确认服务正在运行。",
       route,
     );
+  } finally {
+    if (visit === page) {
+      app.inert = false;
+      app.focus({preventScroll:true});
+    }
   }
 }
 function draftCommand() {
@@ -482,6 +490,8 @@ async function planCourses() {
   }));
   if (visit !== page) return;
   mapJob = job;
+  $("#mapMeter")?.remove();
+  app.insertAdjacentHTML("beforeend",mapCorner(job.id,null));
   $("#routeGoal").readOnly = true;
   try {
     for (let i=0; i<q.total; i++) {
@@ -490,8 +500,9 @@ async function planCourses() {
         `全文分析 · 第 ${i+1} / ${data.analysisBatches} 批` :
         `求职规划 · 第 ${i-data.analysisBatches+q.completed+1} / ${data.planBatches} 批`;
       notice.innerHTML = phase + button("cancelMap","停止规划");
-      await api("action", command("mapBatch", {target:job.id, revision:i, consent:true}));
+      const result = await api("action", command("mapBatch", {target:job.id, revision:i, consent:true}));
       if (visit !== page || mapJob !== job) return;
+      if ($("#mapMeter")) $("#mapMeter").outerHTML = mapCorner(job.id,result.current);
     }
     mapJob = null;
     await route();
@@ -603,8 +614,20 @@ async function act(action, value) {
     }
     case "routeNext":
       return followRoute();
-    case "help":
-      return help((await api("home")).build);
+    case "help": {
+      const state = await api("home");
+      return help({...state.build, configured:state.configured},["","#home"].includes(location.hash));
+    }
+    case "backups":
+      return backupList((await api("action",command("backups"))).items);
+    case "previewBackup":
+      return previewBackup(value, await api("action",command("previewBackup",{choice:value})));
+    case "restoreBackup": {
+      if (run || !["","#home"].includes(location.hash) || !$("dialog").open) return;
+      const result = await api("action",command("restoreBackup",{target:value,consent:true}));
+      await route();
+      return alertUser("学习记录已恢复。恢复前的副本已保存至本机备份目录，文件名为 "+result.backup);
+    }
     case "examples":
       return catalog(dashboard);
     case "start":
@@ -762,12 +785,22 @@ async function act(action, value) {
     case "retainPast":
     case "voidPast":
       return interact("resolveReview","",{first:Number(value),choice:action==="retainPast"?"retain":"void"});
+    case "lastMeter":
+    case "mapMeter": {
+      const visit = page;
+      const receipt = await api("action", command("usage", value ? {target:value} : {}));
+      if (visit !== page) return;
+      alternateUsage = receipt;
+      return modal("用量与诊断",meter(receipt,value ? "本次分析与规划" : "最近一次课堂或分析"));
+    }
     case "meter":
+      alternateUsage = null;
       return modal("用量与诊断",meter(run.usage));
     case "diagnostics": {
       const fields = ["version","commit","channel","action","model","prompt","retry","ms","status","http","finish","phase","length","sources","path","reason","sent"];
-      const diagnostic = {build:dashboard.build,protocol:run.protocol,
-        calls:run.usage.calls.slice(-8).map(c=>Object.fromEntries(fields.map(k=>[k,c[k]])))};
+      const build = dashboard.build || (await api("home")).build;
+      const diagnostic = {build,protocol:run?.protocol || build.protocol,
+        calls:(alternateUsage || run.usage).calls.slice(-8).map(c=>Object.fromEntries(fields.map(k=>[k,c[k]])))};
       const text = JSON.stringify(diagnostic,null,2);
       try { await navigator.clipboard.writeText(text); alertUser("已复制脱敏诊断。"); }
       catch { modal("复制脱敏诊断",`<textarea readonly rows="10">${escape(text)}</textarea>`); }
@@ -1046,7 +1079,10 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (waiting && ["pause", "cancel", "revoke"].includes(b?.dataset.do)) return interrupt(b.dataset.do);
+  if (mapJob && ["mapMeter","close","diagnostics"].includes(b?.dataset.do))
+    return act(b.dataset.do,b.dataset.value).catch(()=>alertUser("暂时无法读取用量。"));
   if (!b || busy) return;
+  if (b.dataset.do !== "diagnostics") alternateUsage = null;
   busy = true;
   notice.hidden = true;
   const field = $("#draft") || $("#objection");

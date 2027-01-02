@@ -3,6 +3,8 @@ import re
 
 from uuid import uuid4
 
+from contracts import discloses, messages
+
 from . import study
 from .engine import attempts, blind, explain, record_grade, require, status, transition
 from .providers import MODEL
@@ -102,6 +104,10 @@ def followup(run):
         return "assess"
     if "reviewIndex" in run:
         return "verify"
+    if disputed(run) is not None:
+        # Even when the most recent task is complete, the requested review may
+        # refer to an earlier one. Let the student clarify or explicitly defer.
+        return ""
     if run.get("reading"):
         return ""
     if run.get("jumpFirst"):
@@ -121,6 +127,9 @@ def followup(run):
 
 def projection(run):
     visible = []
+    review = prior_dispute(run)
+    aside_draft = (run["steps"][review].get("objectionDraft", "") if review is not None
+                   else run.get("asideDraft", ""))
     for step in run["steps"]:
         item = step["lesson"]
         hidden = blind(step)
@@ -130,7 +139,8 @@ def projection(run):
     return dict(learning=learning(run), reading=bool(run.get("reading")), talks=run.get("talks", []),
                 readDraft=run.get("readDraft", ""), transcript=visible, authorized=authorized(run), protocol=PROTOCOL,
                 scope=scope(run), followup=followup(run), preference=run.get("preference", ""),
-                aside=run.get("aside", False), asideDraft=run.get("asideDraft", ""),
+                aside=review is not None or run.get("aside", False), asideDraft=aside_draft,
+                reviewingStep=review+1 if review is not None else None,
                 pendingAnswer=(run.get("pendingAnswer") or {}).get("text"), notes=run.get("notes", []),
                 place=run.get("place"), reviewIndex=run.get("reviewIndex"),
                 canDefer=any(s["state"] == "pending" and not s.get("deferred") for s in run["steps"]))
@@ -175,7 +185,11 @@ def learning(run):
         if examples:
             summary.append(dict(**ref, kind="讲解", text=examples[0]["text"][:220]))
     for talk in run.get("talks", [])[-4:]:
-        summary.append(dict(step=talk["before"], task=talk["title"][:100], kind="听讲", text=talk["text"][:160]))
+        anchor = dict(step=talk["before"], task=talk["title"][:100])
+        summary.append(dict(**anchor, kind="听讲", text=talk["text"][:160]))
+        analogy = next((e for e in talk["events"] if e["kind"] == "老师" and e.get("action") == "explain"), None)
+        if analogy:
+            summary.append(dict(**anchor, kind="听讲答疑", text=analogy["text"][:220]))
     return dict(to_verify=sorted(open_checks.values(), key=lambda row: row["step"])[-10:],
                 verified=verified[-10:], pending=pending[-10:],
                 summary=sorted(summary, key=lambda row: row["step"])[-10:])
@@ -209,6 +223,11 @@ def teaching_context(run):
 def disputed(run):
     return next((i for i in reversed(range(len(run["steps"]))) if run["steps"][i]["state"] == "pending"
                  and not run["steps"][i].get("deferred")), None)
+
+
+def prior_dispute(run):
+    index = disputed(run)
+    return index if index is not None and index < len(run["steps"]) - 1 else None
 
 
 def defer(run):
@@ -248,6 +267,7 @@ def local(run, cmd):
         require(not run["paused"] and not run.get("pendingAnswer") and not run.get("awaitLesson")
                 and not run.get("reading") and "reviewIndex" not in run)
         require(0 <= cmd.first < len(run["steps"]) and text.strip())
+        require(disputed(run) in (None, cmd.first), "请先核对或暂挂上一个争议。")
         step = run["steps"][cmd.first]
         require(attempts(step))
         transition(dict(steps=[step], paused=False, finished=False),
@@ -276,8 +296,12 @@ def local(run, cmd):
     else:
         require(run["steps"] and not run["paused"] and not run["finished"])
         if action == "asideDraft":
-            require(run.get("aside"))
-            run["asideDraft"] = text
+            review = prior_dispute(run)
+            if review is not None:
+                run["steps"][review]["objectionDraft"] = text
+            else:
+                require(run.get("aside"))
+                run["asideDraft"] = text
         else:
             run["aside"] = action == "aside"
 
@@ -295,8 +319,17 @@ def variation(run, index):
 
 def remember(run, text, result):
     pref = result.get("preference")
-    if pref and pref in text and re.search("以后|今后|长期|总是|一直|往后", text):
+    if pref and pref in text and re.search("以后|今后|长期|总是|一直|往后", pref):
         run["preference"] = pref
+        # Version 2 used "explain" even for a bare acknowledgement. Only
+        # normalize the acknowledgement, never exempt an example from help.
+        if (result["action"] == "explain" and text.strip() == pref
+                and re.fullmatch(r"(?:我)?(?:已|已经)?(?:记下|记住|收到)(?:了)?[。！!]*", result["reply"].strip())):
+            result["action"] = "preference"
+    if result["action"] == "preference":
+        # Only a fixed acknowledgement is free of help. Never trust a model's
+        # own claim that an arbitrary explanation contains no hint.
+        result["reply"] = "已记下这门课的偏好。可以随时在课堂笔记与设置中更改。"
 
 
 def chapters(run, source):
@@ -354,12 +387,14 @@ def discuss(run, text, ask, titles):
     def check(result):
         if result["action"] == "switch" and result["target"] in titles:
             return
-        if result["action"] not in {"hint", "explain", "clarify", "pause", "resume", "skip", "practice"}:
+        if result["action"] not in {"hint", "explain", "clarify", "pause", "resume", "skip", "practice", "preference"}:
             raise ValueError("not an answer")
 
     result = ask("turn", data, validator=check)
     remember(run, text, result)
-    talk["events"].extend([dict(kind="插话", text=text), dict(kind="老师", text=result["reply"])])
+    talk["events"].extend([dict(kind="插话", text=text),
+                           dict(kind="老师", action=result["action"], text=result["reply"],
+                                source_ids=result["source_ids"])])
     run.pop("readDraft", None)
     if result["action"] == "switch":
         choose_chapter(run, titles[result["target"]])
@@ -371,32 +406,55 @@ def discuss(run, text, ask, titles):
 
 def speak(run, cmd, ask, source=None):
     text = cmd.text
+    pending = disputed(run)
     if re.fullmatch(r"(?:今天)?(?:暂停|先暂停|先休息|休息一下|今天到这里|下课)[！。! ]*", text.strip()):
         run["paused"] = True
         if run.get("reading"):
             run.pop("readDraft", None)
+        elif pending is not None:
+            if run["steps"][pending].get("objectionDraft") == text:
+                run["steps"][pending]["objectionDraft"] = ""
         elif run.get("aside"):
             run.pop("asideDraft", None)
         elif run["steps"] and run["steps"][-1].get("draft") == text:
             run["steps"][-1]["draft"] = ""
         return
+    require("reviewIndex" not in run, "请先完成或暂挂正在核对的争议。")
     titles = matching_chapters(run, text, source)
     if run.get("reading"):
         return discuss(run, text, ask, titles)
     require(text.strip() and run["steps"] and not run.get("awaitLesson") and not run.get("pendingAnswer"))
-    step = run["steps"][-1]
-    require(step["state"] in ("open", "feedback", "pending") or disputed(run) is not None)
-    aside = run.get("aside", False)
+    step = run["steps"][pending if pending is not None else -1]
+    require(step["state"] in ("open", "feedback", "pending"))
+    aside = pending is not None or run.get("aside", False)
     lesson, events = step["lesson"], step["events"]
     count = len(run["steps"])
     remaining = [u["goal"] for u in run["units"][count:]]
-    data = teaching_context(run) | dict(sources=lesson["sources"], public=lesson["item"]["public"],
+    # A student can finish explaining a disputed answer after moving to another
+    # exercise. Only expose the references to attempted tasks, never their rubrics.
+    targets = []
+    for i in reversed(range(count)):
+        old = run["steps"][i]
+        if old["state"] not in ("skipped", "void") and attempts(old):
+            targets.append(i)
+            if len(targets) == 8:
+                break
+    if pending is not None and pending not in targets:
+        targets.append(pending)
+    reviewable = [dict(step=i+1, task=run["steps"][i]["lesson"]["title"][:100]) for i in reversed(targets)]
+    public = lesson["item"]["public"]
+    if blind(step):
+        public = public | {"explanation": ""}
+    data = teaching_context(run) | dict(sources=lesson["sources"], public=public,
             current=lesson["title"], student=text, state=step["state"], remaining=remaining, chapters=list(titles),
-            interruption=aside, review_pending=disputed(run) is not None)
+            interruption=aside, review_pending=pending is not None, reviewable=reviewable,
+            pending_review_step=pending+1 if pending is not None else None, independent=blind(step))
     def check(result):
         action = result["action"]
-        if action == "answer" and (aside or step["state"] not in ("open", "feedback")):
+        if action in {"answer", "mixed"} and (aside or step["state"] not in ("open", "feedback")):
             raise ValueError("not an answer")
+        if action == "dispute" and pending is not None and result.get("review_step", pending + 1) != pending + 1:
+            raise ValueError("another review pending")
         if action == "switch" and result.get("target") not in remaining and result.get("target") not in titles:
             raise ValueError("unknown target")
         if action == "defer" and disputed(run) is None:
@@ -405,14 +463,18 @@ def speak(run, cmd, ask, source=None):
             raise ValueError("pending dispute")
         private = lesson["item"]["private"]
         solution = private["solution"].strip()
-        if ((len(solution) > 5 and solution in result["reply"]) or
-            re.search(r"(?:答案|结果|输出)\s*(?:是|为|[:：])\s*" + re.escape(solution), result["reply"])):
+        if discloses(result["reply"], solution) or (len(solution) > 5 and solution in result["reply"]):
             raise ValueError("solution copied")
     result = ask("turn", data, validator=check)
-    action = result["action"]
     remember(run, text, result)
-    if action == "answer":
+    action = result["action"]
+    if action in {"answer", "mixed"}:
         run["pendingAnswer"] = dict(text=text, version=lesson["version"], sequence=len(attempts(step)) + 1)
+        if action == "mixed":
+            # Preserve the contextual explanation across a failed grade. It is
+            # neither evidence for the grader nor pre-answer help to the learner.
+            run["pendingAnswer"]["aside"] = dict(kind="老师", action="mixed",
+                                                text=result["reply"], source_ids=result["source_ids"])
         step["draft"] = text
         return
     if step["state"] == "pending":
@@ -428,8 +490,10 @@ def speak(run, cmd, ask, source=None):
     if action == "pause":
         run["paused"] = True
     elif action == "dispute":
-        index = next((i for i in range(count-1, -1, -1) if attempts(run["steps"][i])
-                      and run["steps"][i]["state"] not in ("skipped","void")), None)
+        index = pending
+        if index is None and targets:
+            index = result.get("review_step", targets[0] + 1) - 1
+            require(index in targets, "请先指定已经作答的练习。")
         if index is None:
             events.append(dict(kind="老师", text="还没有已判的回答。请指出需要核对的地方。"))
             return
@@ -508,8 +572,17 @@ def remote(run, cmd, previous, ask, source):
         proposal = run["pendingAnswer"]
         require(proposal["version"] == lesson["version"] and proposal["sequence"] == len(attempts(step))+1)
         data = dict(sources=lesson["sources"], item=lesson["item"], answer=proposal["text"])
-        checked = ask("grade", data)
+        reply = proposal.get("aside")
+        if reply:
+            prompt = messages("grade", data)
+            prompt[0]["content"] += ("\n本轮另附的提问已单独答疑。只核对本题作答和依据，不再回答附带的疑问，"
+                                     "不要因提问扣分。")
+            checked = ask("grade", data, prompt)
+        else:
+            checked = ask("grade", data)
         record_grade(step, proposal["text"], checked)
+        if reply and checked["verdict"] != "invalid" and reply["text"] not in checked["feedback"]:
+            step["events"].append(reply | dict(help=checked["verdict"] in {"partial", "incorrect"}))
         del run["pendingAnswer"]
         # At a natural stopping point a successful correction still needs independent evidence.
         # Do not displace the next planned section or schedule a chain of variants.

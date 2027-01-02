@@ -70,6 +70,19 @@ def exercise(previous, current, folder):
             new("action",action="teach",target=fresh,revision=0,order=[0],goals=["兑换"])
             assert new("run/"+fresh)["blind"]
             assert new(path)["evidence"][0] == before["evidence"][0]
+            if snapshot == db:
+                copies = new("action", action="backups")["items"]
+                assert any(item["name"] == name for item in copies)
+                preview = new("action", action="previewBackup", choice=name)
+                assert preview["sources"] == 1 and preview["runs"] == 1
+                undo = new("action", action="restoreBackup", target=preview["key"], consent=True)
+                recovered = new(path)
+                assert recovered["draft"] == before["draft"] and recovered["paused"]
+                assert recovered["evidence"] == before["evidence"]
+                previous_state = new("action", action="previewBackup", choice=undo["backup"])
+                new("action", action="restoreBackup", target=previous_state["key"], consent=True)
+                assert new(path)["finished"] and new("run/"+fresh)["blind"]
+                print("PASS in-app restore of legacy snapshot and reversal via automatic safety copy")
     print("PASS offline upgrade from previous package and its backup, evidence, lock, draft and review")
 
 

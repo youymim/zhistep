@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Request
@@ -17,7 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import generation, planning, pricing, providers, reflection, roadmap, study
 from .credentials import DATABASE
-from . import books, migration, turn, version
+from . import books, migration, snapshots, turn, version
 from .engine import Invalid, present, public, require, start, transition
 from .lessons import CATALOG
 from .materials import Page, assemble, search, split_source
@@ -96,7 +97,10 @@ def connect():
     """ + generation.SCHEMA + planning.SCHEMA + roadmap.SCHEMA + books.SCHEMA)
 
 
-app.post("/api/books")(books.handle)
+@app.post("/api/books")
+def book_request(payload: books.BookRequest):
+    with snapshots.operation():
+        return books.handle(payload)
 
 
 def dump(value):
@@ -358,6 +362,7 @@ def source_change(db, target, cmd):
 
 
 def delete_run(db, target):
+    generation.interrupt(DB.parent, target)
     for table in ("calls", "requests"):
         db.execute(f"DELETE FROM {table} WHERE target=?", (target,))
     db.execute("DELETE FROM runs WHERE id=?", (target,))
@@ -367,22 +372,30 @@ def delete_run(db, target):
 
 def backup(cmd):
     require(cmd.target is None)
-    folder = DB.parent / "backups"
-    folder.mkdir(exist_ok=True, parents=True)
+    folder = snapshots.directory(DB)
     name = f"zhistep-{datetime.now():%Y%m%d-%H%M%S}-{cmd.token}.sqlite3"
     output = folder / name
-    if not output.exists():
-        temp = folder / (name + ".tmp")
-        with closing(connect()) as source, closing(sqlite3.connect(temp)) as snapshot:
+    with TemporaryDirectory(dir=folder) as stage:
+        temp = Path(stage) / "snapshot.sqlite3"
+        with closing(sqlite3.connect(DB)) as source, closing(sqlite3.connect(temp)) as snapshot:
             source.backup(snapshot)
             require(snapshot.execute("PRAGMA integrity_check").fetchone() == ("ok",), "备份完整性检查失败。")
-        temp.replace(output)
+        require(not output.exists() and not output.is_symlink(), "同名备份已存在，请重新备份。")
+        temp.rename(output)
     return {"backup": name}
 
 
 @app.post("/api/action")
 def act(cmd: Command):
+    with snapshots.operation(restore=cmd.action == "restoreBackup"):
+        if cmd.action in ("backups", "previewBackup", "restoreBackup"):
+            return snapshots.handle(cmd)
+        return _act(cmd)
+
+
+def _act(cmd):
     if cmd.action == "backup":
+        connect().close()
         return backup(cmd)
     if cmd.action == "probe":
         require(cmd.consent and cmd.target is None, "请先确认连接测试。")
@@ -393,9 +406,20 @@ def act(cmd: Command):
         saved = db.execute("SELECT target FROM requests WHERE token=?", (str(cmd.token),)).fetchone()
         if saved:
             return {"id": saved[0]}
+        if cmd.action == "usage":
+            target = str(cmd.target) if cmd.target else None
+            if not target:
+                last = db.execute("SELECT target FROM calls WHERE model!='offline-1' ORDER BY rowid DESC LIMIT 1").fetchone()
+                target = last[0] if last else ""
+            row = db.execute("SELECT data FROM runs WHERE id=?", (target,)).fetchone()
+            return generation.usage(db, json.loads(row[0]) if row else {"id": target})
         if cmd.action in ("mapStart", "mapBatch", "mapCancel"):
             key = roadmap.update(db, cmd, DB.parent)
             db.execute("INSERT INTO requests VALUES(?,?)", (str(cmd.token), key))
+            if cmd.action == "mapCancel":
+                generation.interrupt(DB.parent, key)
+            if cmd.action == "mapBatch":
+                return {"id": key, "current": generation.totals(db, "AND target=?", (key,))}
             return {"id": key}
         guidance = None
         if cmd.continueBook or cmd.bookStart:
@@ -561,4 +585,6 @@ def act(cmd: Command):
             db.execute("DELETE FROM reading_positions WHERE id=?", (target,))
         if cmd.action not in ("delete","deleteSource"):
             generation.persisted(db, cmd)
+        if cmd.action in ("cancel", "revoke", "pause"):
+            generation.interrupt(DB.parent, target, cmd.revision)
         return {"id": target}
